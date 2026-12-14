@@ -37,10 +37,10 @@ Nothing is downloaded on install. `○ setup` (or `/yap-settings`) opens the mod
 
 ## Models on disk
 
-Models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`), laid out exactly like `huggingface_hub`. A model that Pi Voice, Handy, `huggingface-cli` or any other cache user already fetched is used as is, and one pi-yap fetches is theirs too: one copy on disk.
+Models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`), laid out exactly like `huggingface_hub`. A model that any other program using that cache already fetched is used as is, and one pi-yap fetches is available to them too: one copy on disk.
 
 - A cancelled download resumes where it stopped.
-- `/yap-settings` shows how much the downloaded models take; choosing one offers **Use** or **Delete**. Deleting removes that revision only (the file goes when no other revision points to it), and warns that other apps sharing the cache would download it again. Deleting the active model brings back `○ setup`.
+- `/yap-settings` shows how much the downloaded models take; choosing one offers **Use** or **Delete**. Deleting removes that revision only (the file goes when no other revision points to it), and warns that other programs using the cache would have to download it again, naming any process that has the file open at that moment. Deleting the active model brings back `○ setup`.
 - `/yap status` shows the exact file in use.
 
 ## Controls

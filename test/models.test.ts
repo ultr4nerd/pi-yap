@@ -135,3 +135,19 @@ test("models from earlier versions move into the cache after a sha256 check", as
 	assert.ok(existsSync(bad));
 	assert.ok(!existsSync(blobPath(e)), "and never enters the shared cache");
 });
+
+test("whoever has the model open is found through the OS, whatever program it is", { skip: process.platform === "win32" }, async () => {
+	const { spawn } = await import("node:child_process");
+	const { processesUsing } = await import("../src/models.ts");
+	const e = entry("rev-open");
+	await downloadModel(agentDir, e, () => {});
+	assert.deepEqual(await processesUsing(agentDir, e), [], "nobody, and never ourselves");
+	const reader = spawn("tail", ["-f", blobPath(e)], { stdio: "ignore" });
+	await new Promise((r) => setTimeout(r, 300));
+	try {
+		assert.deepEqual(await processesUsing(agentDir, e), ["tail"]);
+	} finally {
+		reader.kill();
+		deleteModel(agentDir, e);
+	}
+});

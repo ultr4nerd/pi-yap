@@ -1,10 +1,9 @@
 /**
  * Model catalog and files on disk.
  *
- * The catalog is @handy-computer/models (the curated list and recommendation method Pi
- * Voice and Handy use). Files live in the standard Hugging Face cache, laid out exactly
- * like huggingface_hub does, so a model fetched by Pi Voice, Handy, huggingface-cli or
- * any other cache user is never downloaded twice:
+ * The catalog is @handy-computer/models. Files live in the standard Hugging Face cache,
+ * laid out exactly like huggingface_hub does, so a model that any other program using
+ * that cache already fetched is never downloaded twice:
  *
  *   <hub>/models--<org>--<repo>/blobs/<sha256>                       the file, once
  *   <hub>/models--<org>--<repo>/blobs/<sha256>.incomplete            a resumable download
@@ -13,10 +12,12 @@
  * <hub> is $HF_HUB_CACHE, else $HF_HOME/hub, else ~/.cache/huggingface/hub. For these LFS
  * files the blob key (the server's ETag) is the content's sha256, which the catalog pins.
  */
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, copyFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
 import { CURATED_MODELS, getModel, modelFile, recommend } from "@handy-computer/models";
 
 export type CatalogModel = (typeof CURATED_MODELS)[number];
@@ -257,6 +258,28 @@ export function deleteModel(agentDir: string, entry: ModelEntry): void {
 	removeIfEmpty(join(repo, "snapshots"));
 	removeIfEmpty(join(repo, "blobs"));
 	removeIfEmpty(repo);
+}
+
+const run = promisify(execFile);
+
+/**
+ * Names of other processes that have the model file open right now (any program, found
+ * through the OS, not a list of known apps). Empty when none, or where `lsof` is missing.
+ */
+export async function processesUsing(agentDir: string, entry: ModelEntry): Promise<string[]> {
+	if (process.platform === "win32") return [];
+	const files = [blobPath(entry), ...legacyPaths(agentDir, entry)].filter((p) => existsSync(p));
+	if (!files.length) return [];
+	try {
+		// lsof exits 1 when nothing has the files open.
+		const { stdout } = await run("lsof", ["-t", ...files], { timeout: 2000 }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
+		const pids = [...new Set(stdout.split(/\s+/).filter(Boolean))].filter((p) => Number(p) !== process.pid);
+		if (!pids.length) return [];
+		const { stdout: names } = await run("ps", ["-o", "comm=", "-p", pids.join(",")], { timeout: 2000 });
+		return [...new Set(names.split("\n").map((n) => basename(n.trim())).filter(Boolean))];
+	} catch {
+		return [];
+	}
 }
 
 function snapshotsReferencing(repo: string, blob: string): boolean {

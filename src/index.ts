@@ -37,6 +37,7 @@ import {
 	modelPath,
 	modelsFor,
 	partialBytes,
+	processesUsing,
 } from "./models.ts";
 import { createTake, Engine, transcribeAll, transcribeLib } from "./provider.ts";
 import type { Action, Painter } from "./rail.ts";
@@ -347,7 +348,7 @@ export default function yap(pi: ExtensionAPI) {
 		} else {
 			const resume = partialBytes(entry);
 			const what = resume ? `resumes at ${Math.floor((resume / entry.size) * 100)}%` : `${formatSize(entry.size)} from huggingface.co`;
-			const ok = await c.ui.confirm("Download model", `${entry.name} · ${what}, verified with sha256, kept in ${displayPath(hubCacheDir())} where other apps can share it.`);
+			const ok = await c.ui.confirm("Download model", `${entry.name} · ${what}, verified with sha256, kept in ${displayPath(hubCacheDir())}, the Hugging Face cache other programs can share.`);
 			if (!ok) return;
 		}
 		settings = { ...settings, model: entry.id };
@@ -361,9 +362,11 @@ export default function yap(pi: ExtensionAPI) {
 			c.ui.notify("Wait for the current setup step to finish, or cancel it", "info");
 			return;
 		}
+		const users = await processesUsing(agentDir, entry);
+		const inUse = users.length ? ` In use right now by: ${users.join(", ")}.` : "";
 		const ok = await c.ui.confirm(
 			`Delete ${entry.name}?`,
-			`Frees ${formatSize(entry.size)} in ${displayPath(hubCacheDir())}. That cache is shared: Pi Voice, Handy or huggingface-cli would download this model again if they use it.`,
+			`Frees ${formatSize(entry.size)} in ${displayPath(hubCacheDir())}. Other programs that use the Hugging Face cache would have to download it again.${inUse}`,
 		);
 		if (!ok) return;
 		if (engine?.path === modelPath(agentDir, entry)) {
