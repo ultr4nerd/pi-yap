@@ -9,6 +9,13 @@ import { BLOCKS } from "./rail.ts";
 
 export const WINDOW_MS = 100;
 const MIN_FLOOR_DB = -65;
+/**
+ * No room is this noisy, but speech is louder: capping the floor here means someone who
+ * talks without a pause from the first instant still lights the meter (and is not mistaken
+ * for silence) before the first pause teaches the real floor.
+ */
+const MAX_FLOOR_DB = -45;
+const FLOOR_WINDOWS = 30;
 
 export interface MeterOptions {
 	sampleRate: number;
@@ -24,8 +31,8 @@ export class SignalMeter {
 	private readonly windowSamples: number;
 	private sumSquares = 0;
 	private count = 0;
-	/** Running estimate of the room's noise, in dBFS. */
-	private floorDb = MIN_FLOOR_DB;
+	/** Recent window levels (dBFS); the room's noise floor is their minimum. */
+	private recent: number[] = [];
 	private readonly gateDb: number;
 	private readonly stepDb: number;
 	private last = 0;
@@ -57,14 +64,9 @@ export class SignalMeter {
 
 	private addWindow(rms: number): void {
 		const db = 20 * Math.log10(Math.max(rms, 1e-7));
-		// The floor follows quiet windows quickly and loud ones very slowly,
-		// so speech does not raise it but a noisier room eventually does.
-		if (db < this.floorDb) this.floorDb = this.floorDb * 0.7 + db * 0.3;
-		else this.floorDb = Math.min(this.floorDb + 0.05, -30);
-		// Digital silence (zeros) must not drag the floor below a real room, or ordinary
-		// room noise would then light the meter.
-		this.floorDb = Math.max(this.floorDb, MIN_FLOOR_DB);
-		const above = db - this.floorDb - this.gateDb;
+		this.recent.push(db);
+		if (this.recent.length > FLOOR_WINDOWS) this.recent.shift();
+		const above = db - this.noiseFloorDb - this.gateDb;
 		let level = above < 0 ? 0 : Math.min(4, 1 + Math.floor(above / this.stepDb));
 		// Moderate release: a level may fall at most one step per window.
 		if (level < this.last - 1) level = this.last - 1;
@@ -74,7 +76,14 @@ export class SignalMeter {
 		this.history.shift();
 	}
 
+	/**
+	 * The quietest window of the last ~3 s: speech always pauses within that span, so it
+	 * does not lift the floor, while a noisier room is learned as soon as it is quiet.
+	 * Digital silence (zeros) must not drag it below a real room, or ordinary room noise
+	 * would then light the meter.
+	 */
 	get noiseFloorDb(): number {
-		return this.floorDb;
+		const quietest = this.recent.length ? Math.min(...this.recent) : MIN_FLOOR_DB;
+		return Math.min(MAX_FLOOR_DB, Math.max(MIN_FLOOR_DB, quietest));
 	}
 }

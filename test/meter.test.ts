@@ -38,3 +38,19 @@ test("silence drains the history gradually from the left", () => {
 test("no fake activity: a meter that got no audio shows nothing", () => {
 	assert.deepEqual(new SignalMeter({ sampleRate: RATE }).history, [0, 0, 0, 0, 0]);
 });
+
+test("a noisy room (~-55 dB) is learned at once and stays dark; speech above it lights", () => {
+	const m = new SignalMeter({ sampleRate: RATE });
+	m.push(noise(3000, 0.0031)); // ≈ -55 dBFS, like a laptop fan
+	assert.deepEqual(m.history, [0, 0, 0, 0, 0]);
+	assert.ok(m.noiseFloorDb > -58 && m.noiseFloorDb < -52, String(m.noiseFloorDb));
+	m.push(tone(300, 0.04)); // ≈ -31 dBFS, the measured voice level
+	assert.ok(m.history.slice(-3).every((l) => l >= 2), String(m.history));
+});
+
+test("speech from the very first instant, without pauses, is still seen", () => {
+	const m = new SignalMeter({ sampleRate: RATE });
+	m.push(tone(2000, 0.04)); // ≈ -31 dBFS, no quiet window at all
+	assert.ok(m.peak > 0);
+	assert.ok(m.history.every((l) => l > 0), String(m.history));
+});
