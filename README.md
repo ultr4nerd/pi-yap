@@ -35,6 +35,14 @@ pi install npm:pi-yap
 
 Nothing is downloaded on install. `○ setup` (or `/yap-settings`) opens the model picker; downloading is an explicit, confirmed choice, shown in the rail with real progress and a `✖` to cancel. For Spanish + English the recommendation is Cohere Transcribe 2 Nano (528 MB). Models come from Hugging Face and are verified with sha256. A provider that is already usable starts in idle.
 
+## Models on disk
+
+Models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`), laid out exactly like `huggingface_hub`. A model that Pi Voice, Handy, `huggingface-cli` or any other cache user already fetched is used as is, and one pi-yap fetches is theirs too: one copy on disk.
+
+- A cancelled download resumes where it stopped.
+- `/yap-settings` shows how much the downloaded models take; choosing one offers **Use** or **Delete**. Deleting removes that revision only (the file goes when no other revision points to it), and warns that other apps sharing the cache would download it again. Deleting the active model brings back `○ setup`.
+- `/yap status` shows the exact file in use.
+
 ## Controls
 
 | Where | How |
@@ -87,4 +95,4 @@ MIT
 
 ## Upgrading from pi-dictation
 
-pi-yap is the same extension under its final name. Settings under `"dictation"` in settings.json, the chosen model and downloaded models (`~/.pi/agent/pi-dictation/`) are picked up and moved to `~/.pi/agent/pi-yap/` on first start.
+pi-yap is the same extension under its final name. Settings under `"dictation"` and the chosen model are picked up. Models downloaded into `~/.pi/agent/pi-dictation/` or `~/.pi/agent/pi-yap/models/` move into the Hugging Face cache on first start (after a sha256 check; a copy that is already there is not kept twice).

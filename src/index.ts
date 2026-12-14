@@ -22,7 +22,22 @@ import { type CaptureError, microphonePermission, openCapture } from "./capture.
 import { painterFor } from "./colors.ts";
 import { Composer } from "./composer.ts";
 import { Controller } from "./controller.ts";
-import { downloadModel, findModel, formatSize, isInstalled, migrateModels, type ModelEntry, modelPath, modelsFor } from "./models.ts";
+import { CURATED_MODELS } from "@handy-computer/models";
+import {
+	deleteModel,
+	displayPath,
+	downloadModel,
+	entryFor,
+	findModel,
+	formatSize,
+	hubCacheDir,
+	isInstalled,
+	migrateModels,
+	type ModelEntry,
+	modelPath,
+	modelsFor,
+	partialBytes,
+} from "./models.ts";
 import { createTake, Engine, transcribeAll, transcribeLib } from "./provider.ts";
 import type { Action, Painter } from "./rail.ts";
 import { readGlobalSettings, readState, resolveSettings, settingsBlock, writeState, type YapSettings } from "./settings.ts";
@@ -67,11 +82,7 @@ const targetFor = (entry: ModelEntry): SetupTarget => ({ id: entry.id, name: ent
 
 export default function yap(pi: ExtensionAPI) {
 	const agentDir = getAgentDir();
-	try {
-		migrateModels(agentDir);
-	} catch {
-		// Leave old files where they are; the picker can still download again.
-	}
+	let migrated = false;
 	let settings: YapSettings = resolveSettings(readGlobalSettings(agentDir), readState(agentDir));
 	let ctx: ExtensionContext | undefined;
 	let engine: Engine | undefined;
@@ -196,6 +207,15 @@ export default function yap(pi: ExtensionAPI) {
 		settings = resolveSettings(settingsBlock(pi.getSettings()), readState(agentDir));
 		setup.refresh();
 		registry.composer = composer;
+		if (!migrated) {
+			migrated = true;
+			// Earlier versions kept models in ~/.pi/agent; move them into the shared
+			// Hugging Face cache (sha256-checked, in the background; they load from either place).
+			void migrateModels(agentDir, CURATED_MODELS.map(entryFor)).then(
+				(moved) => moved.length && addLog(`moved to the Hugging Face cache: ${moved.join(", ")}`),
+				() => {},
+			);
+		}
 		// After every session_start handler: other extensions install their editors first.
 		setTimeout(() => {
 			if (ctx === c) installComposer(c.ui);
@@ -276,6 +296,7 @@ export default function yap(pi: ExtensionAPI) {
 		const sp = setup.phase;
 		const lines = [
 			`provider: local (transcribe.cpp) · model: ${entry ? `${entry.name} (${formatSize(entry.size)}, ${entry.streaming ? "streaming" : "batch"}${isInstalled(agentDir, entry) ? "" : ", not downloaded"})` : "not configured"}`,
+			`models: ${entry && isInstalled(agentDir, entry) ? displayPath(modelPath(agentDir, entry)) : displayPath(hubCacheDir())}`,
 			`setup: ${sp.kind === "required" ? `required (${sp.missing})` : sp.kind}${setup.lastError ? ` · last setup error: ${setup.lastError}` : ""}`,
 			`microphone: ${await microphonePermission()} (on this machine)`,
 			`live text: ${settings.partials} · style: ${settings.style} · language: ${settings.language} · shortcut: ${settings.shortcut || "none"}`,
@@ -285,7 +306,10 @@ export default function yap(pi: ExtensionAPI) {
 		c.ui.notify(lines.join("\n"), controller.lastError || setup.lastError ? "warning" : "info");
 	}
 
-	/** Settings: pick a model; downloading is an explicit, confirmed decision. */
+	/**
+	 * Settings: pick a model. Downloading and deleting are explicit, confirmed decisions;
+	 * models live in the shared Hugging Face cache.
+	 */
 	async function openSettings(): Promise<void> {
 		const c = ctx;
 		if (!c) return;
@@ -299,21 +323,61 @@ export default function yap(pi: ExtensionAPI) {
 		const labels = list.map(({ entry, roles }) => {
 			const mark = entry.id === settings.model ? "● " : "  ";
 			const langs = entry.languages.length > 3 ? `${entry.languages.length} languages` : entry.languages.join(", ");
-			const disk = isInstalled(agentDir, entry) ? " · downloaded" : "";
+			const partial = partialBytes(entry);
+			const disk = isInstalled(agentDir, entry) ? " · downloaded" : partial ? ` · paused ${Math.floor((partial / entry.size) * 100)}%` : "";
 			return `${mark}${entry.name} · ${formatSize(entry.size)} · ${langs}${entry.streaming ? " · live" : ""}${role(roles)}${disk}`;
 		});
+		const used = list.reduce((n, { entry }) => n + (isInstalled(agentDir, entry) ? entry.size : 0), 0);
 		const sp = setup.phase;
 		const problem = sp.kind === "error" ? `Setup failed: ${sp.cause}. ` : "";
-		const picked = await c.ui.select(`${problem}pi-yap · transcription model for ${settings.languages.join(" + ")}`, labels);
+		const where = used ? ` · ${formatSize(used)} in ${displayPath(hubCacheDir())}` : "";
+		const picked = await c.ui.select(`${problem}pi-yap · transcription model for ${settings.languages.join(" + ")}${where}`, labels);
 		if (!picked) return;
 		const entry = list[labels.indexOf(picked)]!.entry;
 		const downloaded = isInstalled(agentDir, entry);
-		if (!downloaded) {
-			const ok = await c.ui.confirm("Download model", `${entry.name} · ${formatSize(entry.size)} from huggingface.co, verified with sha256. It stays on this machine.`);
+
+		if (downloaded) {
+			const active = entry.id === settings.model;
+			const use = active ? "Keep using it" : "Use it";
+			const remove = `Delete · frees ${formatSize(entry.size)}`;
+			const choice = await c.ui.select(entry.name, [use, remove]);
+			if (!choice) return;
+			if (choice === remove) return void (await removeModel(c, entry));
+			if (active && setup.ready) return;
+		} else {
+			const resume = partialBytes(entry);
+			const what = resume ? `resumes at ${Math.floor((resume / entry.size) * 100)}%` : `${formatSize(entry.size)} from huggingface.co`;
+			const ok = await c.ui.confirm("Download model", `${entry.name} · ${what}, verified with sha256, kept in ${displayPath(hubCacheDir())} where other apps can share it.`);
 			if (!ok) return;
 		}
 		settings = { ...settings, model: entry.id };
 		writeState(agentDir, { model: entry.id });
 		setup.install(targetFor(entry), downloaded);
+	}
+
+	async function removeModel(c: ExtensionContext, entry: ModelEntry): Promise<void> {
+		const k = setup.phase.kind;
+		if (k === "downloading" || k === "preparing") {
+			c.ui.notify("Wait for the current setup step to finish, or cancel it", "info");
+			return;
+		}
+		const ok = await c.ui.confirm(
+			`Delete ${entry.name}?`,
+			`Frees ${formatSize(entry.size)} in ${displayPath(hubCacheDir())}. That cache is shared: Pi Voice, Handy or huggingface-cli would download this model again if they use it.`,
+		);
+		if (!ok) return;
+		if (engine?.path === modelPath(agentDir, entry)) {
+			engine.dispose();
+			engine = undefined;
+		}
+		try {
+			deleteModel(agentDir, entry);
+		} catch (e) {
+			c.ui.notify(`Could not delete ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, "error");
+			return;
+		}
+		// The choice stays; without its file the rail goes back to ○ setup.
+		setup.refresh();
+		c.ui.notify(`Deleted ${entry.name} · ${formatSize(entry.size)} freed`, "info");
 	}
 }

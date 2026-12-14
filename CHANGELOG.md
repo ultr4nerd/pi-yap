@@ -2,6 +2,9 @@
 
 ## [0.2.0] - 2026-12-14
 
+- Models live in the standard Hugging Face cache, shared with Pi Voice, Handy and huggingface-cli: no second download of a model another app already has. Downloads resume after a cancel.
+- `/yap-settings`: disk usage, and Use / Delete for downloaded models (revision-safe in the shared cache).
+
 - Renamed to **pi-yap**: `/yap`, `/yap-settings`, settings key `"yap"`, files in `~/.pi/agent/pi-yap/`. Previous settings, model choice and downloaded models are kept.
 - Setup states in the rail (amber): `○ setup`, `↓ ▮▮▮▯▯ 76% │ ✖` downloading (scanner when the size is unknown), `↓ ▯▮▮▯▯ │ ✖` preparing (verify, load), `✓ ▮▮▮▮▮ 100% │ ○` completed, `▯▯▮▯▯ ! │ retry setup` error.
 - No model is chosen or downloaded automatically; the download runs in the rail instead of a dialog.
