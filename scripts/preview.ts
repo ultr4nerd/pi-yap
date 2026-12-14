@@ -56,7 +56,10 @@ function render(theme: any, scene: Scene, width: number): string[] {
 	composer.attach(ed, tui, { matches: () => false } as never);
 	ed.setText(scene.text);
 	const path = theme.fg("dim", "~/dev/pi-dictation/preview".slice(0, width));
-	return [path, ...ed.render(width)];
+	// What pi's renderer does with its cursor markers: the fake cursor becomes reverse video.
+	const cursor = (l: string) =>
+		l.replace(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g, "\x1b[7m$1\x1b[27m").replace(/\x1b_pi:c\x07/g, "");
+	return [path, ...ed.render(width).map(cursor)];
 }
 
 // ── ANSI → HTML (the SGR subset pi themes and the editor use) ───────────────
