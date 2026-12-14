@@ -1,11 +1,12 @@
 {
-  "name": "pi-dictation",
-  "version": "0.1.0",
-  "description": "Local voice dictation for pi, in the composer's top border: live transcript, safe cancel, atomic undo.",
+  "name": "pi-yap",
+  "version": "0.2.0",
+  "description": "Less typing. More yapping. Minimalist, provider-agnostic voice input for Pi.",
   "keywords": [
     "pi-package",
     "pi",
     "voice",
+    "voice-input",
     "dictation",
     "speech-to-text",
     "transcription"
@@ -25,7 +26,7 @@
     ]
   },
   "scripts": {
-    "test": "node --test test/*.test.ts",
+    "test": "node --test --test-reporter=tap test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test"
   },

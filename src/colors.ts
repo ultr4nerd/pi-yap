@@ -2,6 +2,8 @@
  * The approved palette, resolved from the active pi theme (no fixed hex):
  *   rose  → `error` (Catppuccin-style themes render it #f38ba8, the handoff's rose)
  *   mint  → `success`
+ *   amber → `warning` (setup, download, initialization only); its scanner trail is
+ *           `dim` mixed toward `warning` (55 %)
  *   fg / muted / dim → `text` / `muted` / `dim`
  *   rose low / mid / high → `dim` mixed toward `error` (25 / 55 / 80 %)
  */
@@ -16,10 +18,13 @@ export function painterFor(theme: Theme): Painter {
 	const rose = c.error!;
 	const base = c.dim ?? c.muted!;
 	const tones = { 1: mixColors(base, rose, MIX[1]), 2: mixColors(base, rose, MIX[2]), 3: mixColors(base, rose, MIX[3]) };
+	const amberTrail = mixColors(base, c.warning!, MIX[2]);
 	return {
 		rose: (s) => theme.fg("error", s),
 		level: (n, s) => (n === 4 ? theme.fg("error", s) : theme.style(s, { fg: tones[n] })),
 		mint: (s) => theme.fg("success", s),
+		amber: (s) => theme.fg("warning", s),
+		amberTrail: (s) => theme.style(s, { fg: amberTrail }),
 		fg: (s) => theme.fg("text", s),
 		muted: (s) => theme.fg("muted", s),
 		dim: (s) => theme.fg("dim", s),

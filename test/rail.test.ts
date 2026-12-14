@@ -112,3 +112,57 @@ test("hit areas: widened into spaces, never overlapping (■ never cancels)", ()
 	const idle = renderRail(views.idle!, plain, 100)!;
 	assert.deepEqual(idle.hits, [{ action: "start", from: -1, to: 3 }]);
 });
+
+const setupViews: Record<string, View> = {
+	setup: { kind: "setup" },
+	downloading: { kind: "downloading", progress: 0.76, frame: 0 },
+	unsized: { kind: "downloading", progress: undefined, frame: 2 },
+	preparing: { kind: "preparing", frame: 2, cancellable: true },
+	done: { kind: "setup-done", downloaded: true },
+	doneNoDownload: { kind: "setup-done", downloaded: false },
+	setupError: { kind: "setup-error", canRetry: true },
+};
+
+test("setup states: exact composition (addendum §2)", () => {
+	const r = (v: View) => renderRail(v, plain, 100)!.text;
+	assert.equal(r(setupViews.setup!), "○ setup");
+	assert.equal(r(setupViews.downloading!), "↓ ▮▮▮▯▯  76% │ ✖");
+	assert.equal(r(setupViews.unsized!), "↓ ▯▮▮▯▯ │ ✖");
+	assert.equal(r(setupViews.preparing!), "↓ ▯▮▮▯▯ │ ✖");
+	assert.equal(r(setupViews.done!), "✓ ▮▮▮▮▮ 100% │ ○");
+	assert.equal(r(setupViews.doneNoDownload!), "✓ │ ○");
+	assert.equal(r(setupViews.setupError!), "▯▯▮▯▯ ! │ retry setup");
+});
+
+test("setup colors: amber for preparation, mint for done, rose ○ to dictate", () => {
+	const r = (v: View) => renderRail(v, tagged, 1000)!.text;
+	assert.equal(r(setupViews.setup!), "<amber>○</amber> <fg>setup</fg>");
+	assert.equal(r(setupViews.downloading!), "<amber>↓</amber> <amber>▮▮▮</amber><dim>▯▯</dim> <fg> 76%</fg> <dim>│</dim> <fg>✖</fg>");
+	assert.equal(r(setupViews.preparing!), "<amber>↓</amber> <dim>▯</dim><trail>▮</trail><amber>▮</amber><dim>▯</dim><dim>▯</dim> <dim>│</dim> <fg>✖</fg>");
+	assert.equal(r(setupViews.done!), "<mint>✓</mint> <mint>▮▮▮▮▮</mint><dim></dim> <mint>100%</mint> <dim>│</dim> <rose>○</rose>");
+	assert.equal(r(setupViews.setupError!), "<dim>▯</dim><dim>▯</dim><amber>▮</amber><dim>▯</dim><dim>▯</dim> <amber>!</amber> <dim>│</dim> <fg>retry</fg> <fg>setup</fg>");
+	for (const v of Object.values(setupViews)) assert.ok(!renderRail(v, tagged, 1000)!.text.includes("undo"), "no undo in setup");
+});
+
+test("progress is real: never 100% before completion, stable slot", () => {
+	const pct = (p: number) => renderRail({ kind: "downloading", progress: p, frame: 0 }, plain, 100)!.text;
+	assert.equal(pct(0), "↓ ▯▯▯▯▯   0% │ ✖");
+	assert.equal(pct(0.999), "↓ ▮▮▮▮▯  99% │ ✖");
+	const at = (p: number) => renderRail({ kind: "downloading", progress: p, frame: 0 }, plain, 100)!.hits[0]!.from;
+	assert.equal(at(0.05), at(0.95));
+});
+
+test("setup: one control spans ○ and its label", () => {
+	const rail = renderRail(setupViews.setup!, plain, 100)!;
+	assert.deepEqual(rail.hits, [{ action: "setup", from: -1, to: rail.width + 2 }]);
+});
+
+test("setup states fit 32/40-column phones without cutting a control", () => {
+	for (const v of Object.values(setupViews)) {
+		for (const cols of [32, 40]) {
+			const rail = renderRail(v, plain, cols - 4)!; // composer keeps "─ " … " ─"
+			assert.ok(rail, `${v.kind} @${cols}`);
+			assert.equal(rail.text, renderRail(v, plain, 100)!.text, `${v.kind} @${cols}: full composition`);
+		}
+	}
+});

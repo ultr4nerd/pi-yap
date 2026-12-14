@@ -2,7 +2,7 @@
  * Microphone capture on the machine running pi (@handy-computer/recorder, 16 kHz mono).
  * When pi runs remotely (SSH, a phone terminal), this is the host's microphone, not the phone's.
  *
- * `PI_DICTATION_AUDIO_FILE` (raw f32le, 16 kHz mono) replaces the microphone with a file
+ * `PI_YAP_AUDIO_FILE` (raw f32le, 16 kHz mono) replaces the microphone with a file
  * played in real time: used for tests and previews, never in normal use.
  */
 import { readFileSync } from "node:fs";
@@ -50,13 +50,15 @@ type RecorderLib = typeof import("@handy-computer/recorder");
 let recorderLib: Promise<RecorderLib> | undefined;
 const loadRecorder = () => (recorderLib ??= import("@handy-computer/recorder"));
 
+const audioFile = () => process.env.PI_YAP_AUDIO_FILE || process.env.PI_DICTATION_AUDIO_FILE;
+
 export async function microphonePermission(): Promise<string> {
-	if (process.env.PI_DICTATION_AUDIO_FILE) return "granted";
+	if (audioFile()) return "granted";
 	return (await loadRecorder()).permissionStatus();
 }
 
 export async function openCapture(sinks: CaptureSinks): Promise<Capture> {
-	const file = process.env.PI_DICTATION_AUDIO_FILE;
+	const file = audioFile();
 	if (file) return openFile(file, sinks);
 	const { Recorder, SPEECH } = await loadRecorder();
 	let recorder: Awaited<ReturnType<typeof Recorder.open>>;

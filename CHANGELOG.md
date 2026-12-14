@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0] - 2026-12-14
+
+- Renamed to **pi-yap**: `/yap`, `/yap-settings`, settings key `"yap"`, files in `~/.pi/agent/pi-yap/`. Previous settings, model choice and downloaded models are kept.
+- Setup states in the rail (amber): `○ setup`, `↓ ▮▮▮▯▯ 76% │ ✖` downloading (scanner when the size is unknown), `↓ ▯▮▮▯▯ │ ✖` preparing (verify, load), `✓ ▮▮▮▮▮ 100% │ ○` completed, `▯▯▮▯▯ ! │ retry setup` error.
+- No model is chosen or downloaded automatically; the download runs in the rail instead of a dialog.
+
 ## [0.1.0] - 2026-12-14
 
 - Dictation rail at the right end of the composer's top border: `○` idle; `▮▮▮▯▮ 00:12 │ ■ ✖` recording; `▯▮▮▯▯ 1.2s │ ✖` processing; `✓ 12s → 0.8s │ undo ○` completed; `▯▯▮▯▯ ! │ retry undo` error.

@@ -1,10 +1,10 @@
 /**
  * Model catalog and local files. The catalog is @handy-computer/models (the same
  * curated list and recommendation method Pi Voice and Handy use); files live in
- * `<agentDir>/pi-dictation/models/<filename>` and are verified against the catalog's sha256.
+ * `<agentDir>/pi-yap/models/<filename>` and are verified against the catalog's sha256.
  */
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CURATED_MODELS, getModel, modelFile, recommend } from "@handy-computer/models";
 
@@ -54,7 +54,23 @@ export function modelsFor(languages: readonly string[], engineVersion: string): 
 }
 
 export function modelsDir(agentDir: string): string {
-	return join(agentDir, "pi-dictation", "models");
+	return join(agentDir, "pi-yap", "models");
+}
+
+/**
+ * Models downloaded under the extension's previous name (pi-dictation) move to the
+ * new folder instead of being downloaded again. Same volume: a rename, not a copy.
+ */
+export function migrateModels(agentDir: string): void {
+	const old = join(agentDir, "pi-dictation", "models");
+	if (!existsSync(old)) return;
+	const dir = modelsDir(agentDir);
+	mkdirSync(dir, { recursive: true });
+	for (const file of readdirSync(old)) {
+		if (file.endsWith(".part")) continue;
+		const target = join(dir, file);
+		if (!existsSync(target)) renameSync(join(old, file), target);
+	}
 }
 
 export function modelPath(agentDir: string, entry: ModelEntry): string {
@@ -74,13 +90,15 @@ export async function sha256File(path: string): Promise<string> {
 
 /**
  * Downloads to `<file>.part`, verifies size and sha256, then renames into place,
- * so a loaded model file is never rewritten in place.
+ * so a loaded model file is never rewritten in place. `onVerify` marks the end of the
+ * transfer: what follows has no measurable progress.
  */
 export async function downloadModel(
 	agentDir: string,
 	entry: ModelEntry,
-	onProgress: (received: number, total: number) => void,
+	onProgress: (received: number, total: number | undefined) => void,
 	signal?: AbortSignal,
+	onVerify?: () => void,
 ): Promise<string> {
 	const dir = modelsDir(agentDir);
 	mkdirSync(dir, { recursive: true });
@@ -89,7 +107,8 @@ export async function downloadModel(
 	rmSync(part, { force: true });
 	const res = await fetch(entry.url, { signal, redirect: "follow" });
 	if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
-	const total = Number(res.headers.get("content-length")) || entry.size;
+	// Progress is only real when the size is known: from the server, or from the catalog.
+	const total = Number(res.headers.get("content-length")) || entry.size || undefined;
 	const out = createWriteStream(part);
 	let received = 0;
 	try {
@@ -100,7 +119,9 @@ export async function downloadModel(
 		}
 		await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
 		if (received !== entry.size) throw new Error(`download incomplete: ${received} of ${entry.size} bytes`);
+		onVerify?.();
 		const digest = await sha256File(part);
+		signal?.throwIfAborted();
 		if (digest !== entry.sha256) throw new Error("download corrupted: sha256 mismatch");
 		renameSync(part, target);
 		return target;

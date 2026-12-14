@@ -7,13 +7,20 @@
  *   Completed   ✓ 12s → 0.8s │ undo ○
  *   Error       ▯▯▮▯▯ ! │ retry undo
  *
+ * Setup (amber; preparation, not an error):
+ *   Setup required   ○ setup
+ *   Downloading      ↓ ▮▮▮▯▯ 76% │ ✖      (no known size: amber scanner, no %)
+ *   Preparing        ↓ ▯▮▮▯▯ │ ✖          (verify / load: amber scanner)
+ *   Setup completed  ✓ ▮▮▮▮▮ 100% │ ○     (✓ │ ○ when nothing was downloaded)
+ *   Setup error      ▯▯▮▯▯ ! │ retry setup
+ *
  * Pure: takes a view and a painter, returns the styled text, its width in terminal
  * cells and the clickable ranges. Widths come from the renderer's `visibleWidth`
  * (ANSI excluded), never from String.length.
  */
 import { visibleWidth } from "@earendil-works/pi-tui";
 
-export type Action = "start" | "stop" | "cancel" | "undo" | "retry";
+export type Action = "start" | "stop" | "cancel" | "undo" | "retry" | "setup";
 
 export type View =
 	| { kind: "idle" }
@@ -21,7 +28,13 @@ export type View =
 	| { kind: "recording"; levels: readonly number[]; elapsedMs: number }
 	| { kind: "processing"; frame: number; elapsedMs: number }
 	| { kind: "completed"; audioMs: number; processMs: number; canUndo: boolean }
-	| { kind: "error"; canRetry: boolean };
+	| { kind: "error"; canRetry: boolean }
+	| { kind: "setup" }
+	/** `progress` 0..1 when the size is known; undefined shows the scanner instead of a fake %. */
+	| { kind: "downloading"; progress: number | undefined; frame: number }
+	| { kind: "preparing"; frame: number; cancellable: boolean }
+	| { kind: "setup-done"; downloaded: boolean }
+	| { kind: "setup-error"; canRetry: boolean };
 
 /** Color roles of the approved palette, resolved from the active theme. */
 export interface Painter {
@@ -29,6 +42,10 @@ export interface Painter {
 	/** Signal levels 1..4 (rose low, mid, high, rose). */
 	level(n: 1 | 2 | 3 | 4, s: string): string;
 	mint(s: string): string;
+	/** Setup, download and initialization only. */
+	amber(s: string): string;
+	/** The amber scanner's trail. */
+	amberTrail(s: string): string;
 	fg(s: string): string;
 	muted(s: string): string;
 	dim(s: string): string;
@@ -107,9 +124,26 @@ function scanner(frame: number, p: Painter): string {
 		.join("");
 }
 
-/** Failed signal: frozen, centre block rose. */
-function failedSignal(p: Painter): string {
-	return Array.from({ length: BLOCKS }, (_, i) => (i === 2 ? p.rose(FULL) : p.dim(EMPTY))).join("");
+/** Failed signal: frozen, centre block lit (rose for dictation, amber for setup). */
+function failedSignal(p: Painter, lit: (s: string) => string = p.rose): string {
+	return Array.from({ length: BLOCKS }, (_, i) => (i === 2 ? lit(FULL) : p.dim(EMPTY))).join("");
+}
+
+function amberScanner(frame: number, p: Painter): string {
+	return scannerCells(frame)
+		.map((c) => (c === "head" ? p.amber(FULL) : c === "trail" ? p.amberTrail(FULL) : p.dim(EMPTY)))
+		.join("");
+}
+
+/** Real progress over five blocks: completed amber, pending dim. */
+function progressBar(progress: number, fill: (s: string) => string, p: Painter): string {
+	const done = Math.max(0, Math.min(BLOCKS, Math.floor(progress * BLOCKS)));
+	return fill(FULL.repeat(done)) + p.dim(EMPTY.repeat(BLOCKS - done));
+}
+
+/** 0–99% while transferring (100% only once complete), in a stable 4-cell slot. */
+export function formatPercent(progress: number): string {
+	return `${Math.min(99, Math.floor(progress * 100))}%`.padStart(4);
 }
 
 const tok = (text: string, action?: Action): Token => ({ text, width: visibleWidth(text), action });
@@ -150,6 +184,31 @@ function variants(view: View, p: Painter): Token[][] {
 		case "error": {
 			const actions = [...(view.canRetry ? [tok(p.fg("retry"), "retry" as const)] : []), tok(p.fg("undo"), "undo" as const)];
 			return [[tok(failedSignal(p)), tok(p.rose("!")), sep, ...actions], [tok(p.rose("!")), sep, ...actions], actions];
+		}
+		case "setup":
+			// One control: the circle and its label start setup together.
+			return [[tok(`${p.amber("○")} ${p.fg("setup")}`, "setup")]];
+		case "downloading": {
+			const actions = [sep, tok(p.fg("✖"), "cancel")];
+			const arrow = tok(p.amber("↓"));
+			if (view.progress === undefined) return [[arrow, tok(amberScanner(view.frame, p)), ...actions], [arrow, ...actions], actions.slice(1)];
+			const pct = tok(p.fg(formatPercent(view.progress)));
+			return [[arrow, tok(progressBar(view.progress, p.amber, p)), pct, ...actions], [arrow, pct, ...actions], actions.slice(1)];
+		}
+		case "preparing": {
+			const actions = view.cancellable ? [sep, tok(p.fg("✖"), "cancel" as const)] : [];
+			const arrow = tok(p.amber("↓"));
+			return [[arrow, tok(amberScanner(view.frame, p)), ...actions], [arrow, ...actions]];
+		}
+		case "setup-done": {
+			const actions = [sep, tok(p.rose("○"), "start" as const)];
+			const ok = tok(p.mint("✓"));
+			if (!view.downloaded) return [[ok, ...actions], actions.slice(1)];
+			return [[ok, tok(progressBar(1, p.mint, p)), tok(p.mint("100%")), ...actions], [ok, ...actions], actions.slice(1)];
+		}
+		case "setup-error": {
+			const actions = [...(view.canRetry ? [tok(p.fg("retry"), "retry" as const)] : []), tok(p.fg("setup"), "setup" as const)];
+			return [[tok(failedSignal(p, p.amber)), tok(p.amber("!")), sep, ...actions], [tok(p.amber("!")), sep, ...actions], actions];
 		}
 	}
 }

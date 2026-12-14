@@ -41,7 +41,7 @@ export interface ControllerDeps {
 	composerText(): string | undefined;
 	/** Something visible changed. */
 	changed(): void;
-	/** Diagnostics for `/dictate status`. */
+	/** Diagnostics for `/yap status`. */
 	log?(message: string): void;
 }
 

@@ -1,12 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DEFAULT_MODEL_ID } from "./models.ts";
 
-export const SETTINGS_KEY = "dictation";
+/** settings.json key; the previous name's key is still read when this one is absent. */
+export const SETTINGS_KEY = "yap";
+const LEGACY_KEY = "dictation";
 
-export interface DictationSettings {
-	/** Catalog model id; `/dictate model` stores the choice outside settings.json. */
-	model: string;
+export interface YapSettings {
+	/**
+	 * Catalog model id, only when the user chose one (`/yap-settings` or settings.json).
+	 * Undefined means "not configured": pi-yap never picks or downloads a model by itself.
+	 */
+	model: string | undefined;
 	/** Spoken language hint ("auto" lets the model detect it). */
 	language: string;
 	/**
@@ -19,12 +23,11 @@ export interface DictationSettings {
 	style: "clean" | "verbatim";
 	/** Start/stop shortcut (pi key syntax); "" disables it. */
 	shortcut: string;
-	/** Languages for `/dictate model` recommendations. */
+	/** Languages for the recommendations in `/yap-settings`. */
 	languages: string[];
 }
 
-export const DEFAULTS: DictationSettings = {
-	model: DEFAULT_MODEL_ID,
+export const DEFAULTS: Omit<YapSettings, "model"> = {
 	language: "auto",
 	partials: "auto",
 	style: "clean",
@@ -35,11 +38,17 @@ export const DEFAULTS: DictationSettings = {
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : undefined);
 
-export function resolveSettings(raw: unknown, saved: { model?: string } = {}): DictationSettings {
+/** `all`: pi's merged settings object (or the parsed settings.json). */
+export function settingsBlock(all: unknown): unknown {
+	const a = obj(all);
+	return a[SETTINGS_KEY] ?? a[LEGACY_KEY];
+}
+
+export function resolveSettings(raw: unknown, saved: { model?: string } = {}): YapSettings {
 	const m = obj(raw);
 	const langs = Array.isArray(m.languages) ? m.languages.filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
 	return {
-		model: str(m.model) || saved.model || DEFAULTS.model,
+		model: str(m.model) || saved.model || undefined,
 		language: str(m.language) || DEFAULTS.language,
 		partials: m.partials === "off" ? "off" : "auto",
 		style: m.style === "verbatim" ? "verbatim" : "clean",
@@ -49,18 +58,21 @@ export function resolveSettings(raw: unknown, saved: { model?: string } = {}): D
 }
 
 export function stateFile(agentDir: string): string {
-	return join(agentDir, "pi-dictation", "state.json");
+	return join(agentDir, "pi-yap", "state.json");
 }
 
+/** The model choice, also from where the previous name (pi-dictation) kept it. */
 export function readState(agentDir: string): { model?: string } {
-	try {
-		const file = stateFile(agentDir);
-		if (!existsSync(file)) return {};
-		const model = str(obj(JSON.parse(readFileSync(file, "utf8"))).model);
-		return model ? { model } : {};
-	} catch {
-		return {};
+	for (const file of [stateFile(agentDir), join(agentDir, "pi-dictation", "state.json")]) {
+		try {
+			if (!existsSync(file)) continue;
+			const model = str(obj(JSON.parse(readFileSync(file, "utf8"))).model);
+			if (model) return { model };
+		} catch {
+			// unreadable: try the next one
+		}
 	}
+	return {};
 }
 
 export function writeState(agentDir: string, state: { model: string }): void {
@@ -69,10 +81,10 @@ export function writeState(agentDir: string, state: { model: string }): void {
 	writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`);
 }
 
-/** settings.json is read directly at load time: shortcuts must be registered before session_start. */
+/** settings.json read directly at load time: shortcuts must be registered before session_start. */
 export function readGlobalSettings(agentDir: string): unknown {
 	try {
-		return JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""))?.[SETTINGS_KEY];
+		return settingsBlock(JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8").replace(/^\uFEFF/, "")));
 	} catch {
 		return undefined;
 	}

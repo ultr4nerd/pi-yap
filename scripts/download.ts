@@ -10,6 +10,7 @@ for (const id of process.argv.slice(2)) {
 	let last = 0;
 	const t0 = Date.now();
 	await downloadModel(agentDir, entry, (r, t) => {
+		if (!t) return;
 		const pct = Math.floor((r / t) * 100);
 		if (pct >= last + 10) { last = pct; console.log(`${id}: ${pct}% of ${formatSize(t)}`); }
 	});

@@ -1,4 +1,4 @@
-// Renders every dictation state in the real pi-tui Editor wrapped by Composer, with pi's
+// Renders every pi-yap state in the real pi-tui Editor wrapped by Composer, with pi's
 // own dark and light themes, at several terminal widths.
 //   node scripts/preview.ts            → preview/widths.html
 //   node scripts/preview.ts --ansi 40  → ANSI to stdout at 40 columns
@@ -33,6 +33,13 @@ const scenes: Scene[] = [
 	{ name: "Error (no audio to retry)", view: { kind: "error", canRetry: false }, text: BASE },
 	{ name: "Cancelled → Idle", view: { kind: "idle" }, text: BASE },
 	{ name: "Long take", view: { kind: "recording", levels: [4, 4, 3, 4, 2], elapsedMs: 754_000 }, text: BASE, ghost: GHOST },
+	{ name: "Setup required", view: { kind: "setup" }, text: "" },
+	{ name: "Downloading", view: { kind: "downloading", progress: 0.76, frame: 0 }, text: "" },
+	{ name: "Downloading (size unknown)", view: { kind: "downloading", progress: undefined, frame: 2 }, text: "" },
+	{ name: "Preparing", view: { kind: "preparing", frame: 2, cancellable: true }, text: "" },
+	{ name: "Setup completed", view: { kind: "setup-done", downloaded: true }, text: "" },
+	{ name: "Setup completed (no download)", view: { kind: "setup-done", downloaded: false }, text: "" },
+	{ name: "Setup error", view: { kind: "setup-error", canRetry: true }, text: "" },
 ];
 const WIDTHS = [32, 40, 64, 80, 100];
 
@@ -55,7 +62,7 @@ function render(theme: any, scene: Scene, width: number): string[] {
 	};
 	composer.attach(ed, tui, { matches: () => false } as never);
 	ed.setText(scene.text);
-	const path = theme.fg("dim", "~/dev/pi-dictation/preview".slice(0, width));
+	const path = theme.fg("dim", "~/dev/pi-yap/preview".slice(0, width));
 	// What pi's renderer does with its cursor markers: the fake cursor becomes reverse video.
 	const cursor = (l: string) =>
 		l.replace(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g, "\x1b[7m$1\x1b[27m").replace(/\x1b_pi:c\x07/g, "");
@@ -129,15 +136,15 @@ for (const name of ["dark", "light"]) {
 	sections.push(`${html}</div>`);
 }
 const page = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>pi-dictation · widths</title><style>
+<title>pi-yap · widths</title><style>
 body{margin:0;background:#0c0d12;color:#cfd3dc;font:14px/1.5 system-ui,sans-serif}main{padding:20px 14px 60px;max-width:1700px;margin:auto}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:28px 0 6px}h3{font-size:12px;color:#8c93a3;margin:14px 0 4px;font-weight:600}
 p{color:#8c93a3;margin:4px 0 12px;font-size:13px}.row{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
 figure{margin:0}figcaption{font-size:11px;color:#8c93a3;margin-bottom:3px}
 pre{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;padding:6px 0;border-radius:6px;white-space:pre;overflow:hidden;box-sizing:content-box;outline:1px solid #2a2d38}
 @media(max-width:600px){pre{font-size:11px}}
-</style></head><body><main><h1>pi-dictation · composer at 32 / 40 / 64 / 80 / 100 columns</h1>
-<p>Rendered by the real pi-tui Editor with the pi-dictation composer integration and pi's built-in themes (truecolor). Provisional text is muted and not in the buffer. Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")}.</p>
+</style></head><body><main><h1>pi-yap · composer at 32 / 40 / 64 / 80 / 100 columns</h1>
+<p>Rendered by the real pi-tui Editor with the pi-yap composer integration and pi's built-in themes (truecolor). Provisional text is muted and not in the buffer. Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")}.</p>
 ${sections.join("\n")}</main></body></html>`;
 const out = join(dirname(new URL(import.meta.url).pathname), "..", "preview", "widths.html");
 mkdirSync(dirname(out), { recursive: true });
