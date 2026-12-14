@@ -1,0 +1,27 @@
+/**
+ * The approved palette, resolved from the active pi theme (no fixed hex):
+ *   rose  → `error` (Catppuccin-style themes render it #f38ba8, the handoff's rose)
+ *   mint  → `success`
+ *   fg / muted / dim → `text` / `muted` / `dim`
+ *   rose low / mid / high → `dim` mixed toward `error` (25 / 55 / 80 %)
+ */
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { mixColors } from "@earendil-works/pi-tui";
+import type { Painter } from "./rail.ts";
+
+const MIX = { 1: 0.3, 2: 0.55, 3: 0.8 } as const;
+
+export function painterFor(theme: Theme): Painter {
+	const c = theme.colors as Record<string, Parameters<typeof mixColors>[0]>;
+	const rose = c.error!;
+	const base = c.dim ?? c.muted!;
+	const tones = { 1: mixColors(base, rose, MIX[1]), 2: mixColors(base, rose, MIX[2]), 3: mixColors(base, rose, MIX[3]) };
+	return {
+		rose: (s) => theme.fg("error", s),
+		level: (n, s) => (n === 4 ? theme.fg("error", s) : theme.style(s, { fg: tones[n] })),
+		mint: (s) => theme.fg("success", s),
+		fg: (s) => theme.fg("text", s),
+		muted: (s) => theme.fg("muted", s),
+		dim: (s) => theme.fg("dim", s),
+	};
+}
