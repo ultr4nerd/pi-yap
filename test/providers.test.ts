@@ -92,3 +92,47 @@ test("a subscription login in pi is never sent as an API key", async () => {
 	await real.refresh();
 	assert.equal(real.missing(), undefined);
 });
+
+test("a server that does not answer fails with a timeout (retry), not processing forever", async (t) => {
+	const { REQUEST_TIMEOUT_MS } = await import("../src/providers.ts");
+	const hang = createServer(() => {}); // accepts, never answers
+	await new Promise<void>((r) => hang.listen(0, "127.0.0.1", () => r()));
+	const p = new RemoteProvider({ kind: "custom", label: "slow", baseUrl: `http://127.0.0.1:${(hang.address() as { port: number }).port}/v1`, model: "m", keyRequired: false }, async () => undefined);
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const pending = p.decode(new Float32Array(160), opts, new AbortController().signal);
+	t.mock.timers.tick(REQUEST_TIMEOUT_MS + 1);
+	t.mock.timers.reset();
+	await assert.rejects(pending, (e: Error) => /did not answer|aborted|timeout/i.test(e.message));
+	hang.closeAllConnections();
+	hang.close();
+	void REQUEST_TIMEOUT_MS;
+});
+
+test("unreachable and non-JSON answers give readable errors; the key never appears", async () => {
+	const probe = createServer();
+	await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+	const freePort = (probe.address() as { port: number }).port;
+	await new Promise<void>((r) => probe.close(() => r())); // nothing listens there now
+	const closed = new RemoteProvider({ kind: "custom", label: "srv", baseUrl: `http://127.0.0.1:${freePort}/v1`, model: "m", keyRequired: false }, async () => undefined);
+	await assert.rejects(closed.decode(new Float32Array(160), opts, new AbortController().signal), /srv unreachable \(ECONNREFUSED\)/);
+	const echo = createServer((_req, res) => res.writeHead(500).end("bad key sk-secret-123 rejected"));
+	await new Promise<void>((r) => echo.listen(0, "127.0.0.1", () => r()));
+	const p = new RemoteProvider({ kind: "custom", label: "srv", baseUrl: `http://127.0.0.1:${(echo.address() as { port: number }).port}/v1`, model: "m", apiKeyEnv: "PI_YAP_SECRET", keyRequired: true }, async () => undefined);
+	process.env.PI_YAP_SECRET = "sk-secret-123";
+	await p.refresh();
+	await assert.rejects(p.decode(new Float32Array(160), opts, new AbortController().signal), (e: Error) => !e.message.includes("sk-secret-123") && e.message.includes("[key]"));
+	delete process.env.PI_YAP_SECRET;
+	echo.close();
+	const html = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end("<html>"));
+	await new Promise<void>((r) => html.listen(0, "127.0.0.1", () => r()));
+	const h = new RemoteProvider({ kind: "custom", label: "srv", baseUrl: `http://127.0.0.1:${(html.address() as { port: number }).port}/v1`, model: "m", keyRequired: false }, async () => undefined);
+	await assert.rejects(h.decode(new Float32Array(160), opts, new AbortController().signal), /not a transcription \(text\/html\)/);
+	html.close();
+});
+
+test("a server on this machine or the LAN is not counted as cloud", async () => {
+	const { isLocalUrl } = await import("../src/providers.ts");
+	assert.ok(isLocalUrl("http://localhost:8080/v1"));
+	assert.ok(isLocalUrl("http://192.168.1.20:8000/v1"));
+	assert.ok(!isLocalUrl("https://api.openai.com/v1"));
+});

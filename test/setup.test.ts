@@ -132,3 +132,35 @@ test("a corrupt download (verification) or a failed load retries as a load when 
 	assert.equal(w.prepares.length, 2);
 	w.s.dispose();
 });
+
+test("a choice is kept only when setup succeeds; cancel or Esc on its error brings back the previous one", async () => {
+	const events: string[] = [];
+	const make = () => {
+		const w = world("not-downloaded");
+		(w.s as unknown as { deps: { ready: () => void; abandoned: () => void } }).deps.ready = () => void events.push("ready");
+		(w.s as unknown as { deps: { ready: () => void; abandoned: () => void } }).deps.abandoned = () => void events.push("abandoned");
+		return w;
+	};
+	const ok = make();
+	ok.s.install(target, true);
+	ok.prepares[0]!.resolve();
+	await ok.flush();
+	assert.deepEqual(events, ["ready"]);
+	ok.s.dispose();
+
+	events.length = 0;
+	const cancelled = make();
+	cancelled.s.install(target, false);
+	cancelled.s.cancel();
+	assert.deepEqual(events, ["abandoned"]);
+
+	events.length = 0;
+	const failed = make();
+	failed.s.install(target, true);
+	failed.prepares[0]!.reject(new Error("no API key"));
+	await failed.flush();
+	assert.equal(failed.s.view()!.kind, "setup-error");
+	failed.s.dismiss(); // Esc
+	assert.deepEqual(events, ["abandoned"]);
+	assert.equal(failed.s.lastError, undefined);
+});

@@ -36,7 +36,7 @@ import {
 	partialBytes,
 	processesUsing,
 } from "./models.ts";
-import { LocalProvider, PRESETS, type Provider, RemoteProvider } from "./providers.ts";
+import { isLocalUrl, LocalProvider, PRESETS, type Provider, RemoteProvider } from "./providers.ts";
 import type { Action } from "./rail.ts";
 import { type ProviderChoice, readGlobalSettings, readState, resolveSettings, SETTINGS_KEY, writeState, type YapSettings } from "./settings.ts";
 import { Setup, type SetupTarget } from "./setup.ts";
@@ -81,6 +81,12 @@ export function installComposer(ui: ExtensionContext["ui"]): void {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The provider-seeding fields of a settings block; everything else falls back to defaults. */
+function pickProvider(raw: unknown): Record<string, unknown> {
+	const m = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+	return { provider: m.provider, model: m.model, baseUrl: m.baseUrl, apiKeyEnv: m.apiKeyEnv };
+}
+
 export default function yap(pi: ExtensionAPI) {
 	const agentDir = getAgentDir();
 	const log = new Log(agentDir);
@@ -91,6 +97,26 @@ export default function yap(pi: ExtensionAPI) {
 	let engine: Engine | undefined;
 	let provider: Provider | undefined;
 	let providerFor: string | undefined;
+	/** A choice being set up: kept only once setup succeeds; `previous` comes back otherwise. */
+	let pending: { choice: ProviderChoice; previous: ProviderChoice | undefined } | undefined;
+	let unloadTimer: ReturnType<typeof setTimeout> | undefined;
+
+	/** A local model (0.5–5 GB) stays loaded for quick takes, and is released after a quiet while. */
+	const UNLOAD_AFTER_MS = 10 * 60_000;
+	const releaseEngine = () => {
+		engine?.dispose();
+		engine = undefined;
+	};
+	const scheduleUnload = () => {
+		if (unloadTimer) clearTimeout(unloadTimer);
+		unloadTimer = setTimeout(() => {
+			const k = setup.phase.kind;
+			if (controller.active || k === "downloading" || k === "preparing") return scheduleUnload();
+			if (engine) log.write("model unloaded after 10 idle minutes");
+			releaseEngine();
+		}, UNLOAD_AFTER_MS);
+		unloadTimer.unref?.();
+	};
 
 	const engineFor = (entry: ModelEntry): Engine => {
 		const path = modelPath(entry);
@@ -131,6 +157,7 @@ export default function yap(pi: ExtensionAPI) {
 		const id = settings.choice ? JSON.stringify(settings.choice) : undefined;
 		if (id !== providerFor) {
 			provider?.dispose();
+			releaseEngine(); // a different provider or model: free the old model's memory now
 			provider = settings.choice ? buildProvider(settings.choice) : undefined;
 			providerFor = id;
 		}
@@ -157,6 +184,19 @@ export default function yap(pi: ExtensionAPI) {
 		},
 		changed: () => composer.render(),
 		log: (m) => log.write(m),
+		ready() {
+			if (!pending) return;
+			writeState(agentDir, pending.choice);
+			log.write(`provider ready: ${pending.choice.provider} · ${pending.choice.model}`);
+			pending = undefined;
+			scheduleUnload();
+		},
+		abandoned() {
+			if (!pending) return;
+			settings = { ...settings, choice: pending.previous };
+			log.write(`setup abandoned; back to ${pending.previous ? `${pending.previous.provider} · ${pending.previous.model}` : "no provider"}`);
+			pending = undefined;
+		},
 	});
 
 	const controller = new Controller({
@@ -164,7 +204,8 @@ export default function yap(pi: ExtensionAPI) {
 		async openCapture(onAudio, onFailure) {
 			return openCapture({ onAudio, onFailure: (e: CaptureError) => onFailure({ message: e.message, fatal: e.fatal }) });
 		},
-		createFilter: (onSpeech) => vad.createFilter(onSpeech, !!current()?.streaming && settings.partials === "auto"),
+		createFilter: (onSpeech) =>
+			vad.createFilter(onSpeech, !!current()?.streaming && settings.partials === "auto", (e) => log.write(`voice activity detection unavailable, keeping all audio: ${message(e)}`)),
 		async createTake(onPartial) {
 			const p = current();
 			if (!p) throw new Error("no provider configured");
@@ -175,7 +216,13 @@ export default function yap(pi: ExtensionAPI) {
 			if (!p) return Promise.reject(new Error("no provider configured"));
 			return transcribeAll(p, vad, audio, decodeOptions(), signal);
 		},
-		commit: (text) => composer.commit(text),
+		commit(text) {
+			scheduleUnload();
+			if (composer.attached) return composer.commit(text);
+			// An editor pi-yap cannot draw on: never lose the words; paste them, without undo.
+			ctx?.ui.pasteToEditor(text);
+			return undefined;
+		},
 		revert: (after) => composer.revert(after),
 		composerText: () => composer.text(),
 		changed: () => composer.render(),
@@ -211,6 +258,9 @@ export default function yap(pi: ExtensionAPI) {
 
 	/** Start / stop from the keyboard. In an error it retries (or, without audio to retry, starts over). */
 	function toggle(): void {
+		const sk = setup.phase.kind;
+		if (sk === "error") return setup.retry();
+		if (sk === "downloading" || sk === "preparing") return void ctx?.ui.notify("Setup is still running: ✖ on the border cancels it", "info");
 		const p = controller.phase;
 		if (p.kind === "idle" || p.kind === "completed") return run("start", begin);
 		if (p.kind === "recording") return controller.act("stop");
@@ -230,6 +280,10 @@ export default function yap(pi: ExtensionAPI) {
 		holdsSubmit: () => controller.holdsSubmit,
 		escape() {
 			if (!(ctx?.isIdle() ?? true)) return false; // a running agent keeps Esc
+			if (setup.phase.kind === "error") {
+				setup.dismiss();
+				return true;
+			}
 			if (controller.active) {
 				controller.act("cancel");
 				return true;
@@ -263,7 +317,10 @@ export default function yap(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, c) => {
 		if (c.mode !== "tui") return;
 		ctx = c;
-		settings = resolveSettings((pi.getSettings() as Record<string, unknown>)[SETTINGS_KEY], readState(agentDir));
+		// Provider fields come from the global settings only: a project's settings must not
+		// be able to send your speech to a server of its choosing.
+		const merged = { ...((pi.getSettings() as Record<string, unknown>)[SETTINGS_KEY] as object), ...pickProvider(readGlobalSettings(agentDir)) };
+		settings = resolveSettings(merged, readState(agentDir));
 		setup.refresh();
 		registry.composer = composer;
 		// Synchronously: pi loads the prompt history into the active editor right after
@@ -277,6 +334,8 @@ export default function yap(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		if (unloadTimer) clearTimeout(unloadTimer);
+		unloadTimer = undefined;
 		controller.dispose();
 		setup.dispose();
 		composer.host = undefined;
@@ -359,7 +418,7 @@ export default function yap(pi: ExtensionAPI) {
 					? `endpoint: ${p.config.baseUrl} · key: ${p.keySource} · audio is sent there`
 					: "";
 		const lines = [
-			`provider: ${p ? `${p.name}${p.remote ? " (cloud)" : " (this machine)"}${p.streaming ? " · streaming" : ""}` : "not configured"}`,
+			`provider: ${p ? `${p.name}${p.remote ? " (audio leaves this machine)" : p instanceof RemoteProvider ? " (local server)" : " (this machine)"}${p.streaming ? " · streaming" : ""}` : "not configured"}`,
 			...(where ? [where] : []),
 			`setup: ${sp.kind === "required" ? `required (${sp.missing})` : sp.kind}${setup.lastError ? ` · last setup error: ${setup.lastError}` : ""}`,
 			`microphone: ${await microphonePermission()} (on this machine)`,
@@ -388,7 +447,7 @@ export default function yap(pi: ExtensionAPI) {
 			const probe = new RemoteProvider({ kind, label: preset.label, baseUrl: preset.baseUrl, model: preset.models[0]!, apiKeyEnv: preset.env, piProvider: preset.piProvider, keyPattern: preset.keyPattern, keyRequired: true }, lookupKey);
 			await probe.refresh();
 			if (!probe.missing()) return `key: ${probe.keySource}`;
-			return probe.piLoginOnly ? `needs $${preset.env} (pi's ${preset.piProvider} login is a subscription, not an API key)` : `needs $${preset.env} or a ${preset.piProvider} API key in pi`;
+			return probe.piLoginOnly ? `needs $${preset.env} (pi's ${preset.label} login is a subscription, not an API key)` : `needs $${preset.env} or an API key for ${preset.label} in pi`;
 		};
 		const mark = (k: string) => (settings.choice?.provider === k ? "● " : "  ");
 		const options = [
@@ -405,10 +464,11 @@ export default function yap(pi: ExtensionAPI) {
 		return chooseRemoteModel(c, kind);
 	}
 
+	/** Tries a choice; it is saved only once setup proves it works (see setup.ready / abandoned). */
 	async function choose(choice: ProviderChoice, target: SetupTarget, downloaded: boolean): Promise<void> {
+		pending = { choice, previous: pending?.previous ?? settings.choice };
 		settings = { ...settings, choice };
-		writeState(agentDir, choice);
-		log.write(`provider: ${choice.provider} · ${choice.model}`);
+		log.write(`trying provider: ${choice.provider} · ${choice.model}`);
 		setup.install(target, downloaded);
 	}
 
@@ -457,7 +517,7 @@ export default function yap(pi: ExtensionAPI) {
 			model = (await c.ui.input(`${preset.label} transcription model`, preset.models[0]))?.trim() ?? "";
 			if (!model) return;
 		}
-		const ok = await c.ui.confirm(`Use ${preset.label}`, `Your speech will be sent to ${preset.label} (${preset.baseUrl}) to be transcribed. The API key comes from $${preset.env} or a ${preset.piProvider} API key in pi (a subscription login cannot transcribe); pi-yap never stores it.`);
+		const ok = await c.ui.confirm(`Use ${preset.label}`, `Your speech will be sent to ${preset.label} (${preset.baseUrl}) to be transcribed. The API key comes from $${preset.env} or an API key for ${preset.label} in pi (a subscription login cannot transcribe); pi-yap never stores it. Long takes are sent in chunks while you talk.`);
 		if (!ok) return;
 		await choose({ provider: kind, model }, { id: `${kind}:${model}`, name: `${preset.label} · ${model}`, needsDownload: false }, true);
 	}
@@ -475,6 +535,11 @@ export default function yap(pi: ExtensionAPI) {
 		const model = (await c.ui.input("Model name the server expects", prev?.model ?? "whisper-1"))?.trim();
 		if (!model) return;
 		const apiKeyEnv = (await c.ui.input("Environment variable with its API key (empty: none)", prev?.apiKeyEnv ?? ""))?.trim();
+		if (!isLocalUrl(baseUrl)) {
+			const plain = baseUrl.startsWith("http://") ? " It uses plain http: your speech would travel unencrypted." : "";
+			const ok = await c.ui.confirm(`Use ${new URL(baseUrl).host}`, `Your speech will be sent to ${baseUrl} to be transcribed.${plain}`);
+			if (!ok) return;
+		}
 		await choose({ provider: "custom", model, baseUrl, ...(apiKeyEnv ? { apiKeyEnv } : {}) }, { id: `custom:${model}`, name: `${baseUrl} · ${model}`, needsDownload: false }, true);
 	}
 
@@ -491,10 +556,7 @@ export default function yap(pi: ExtensionAPI) {
 			`Frees ${formatSize(entry.size)} in ${displayPath(hubCacheDir())}. Other programs that use the Hugging Face cache would have to download it again.${inUse}`,
 		);
 		if (!ok) return;
-		if (engine?.path === modelPath(entry)) {
-			engine.dispose();
-			engine = undefined;
-		}
+		if (engine?.path === modelPath(entry)) releaseEngine();
 		deleteModel(entry);
 		log.write(`deleted ${entry.id}`);
 		// The choice stays; without its file the rail goes back to ○ setup.

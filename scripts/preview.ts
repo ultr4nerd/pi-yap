@@ -1,6 +1,6 @@
 // Renders every pi-yap state in the real pi-tui Editor wrapped by Composer, with pi's
 // own dark and light themes, at several terminal widths.
-//   node scripts/preview.ts            → preview/widths.html
+//   node scripts/preview.ts            → docs/widths.html
 //   node scripts/preview.ts --ansi 40  → ANSI to stdout at 40 columns
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

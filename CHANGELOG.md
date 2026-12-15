@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.0] - 2026-12-15
+## [0.1.0] - 2026-12-14
 
 - Voice input in the composer's top border: `○` idle; `▮▮▮▯▮ 00:12 │ ■ ✖` recording; `▯▮▮▯▯ 1.2s │ ✖` processing; `✓ 12s → 0.8s │ undo ○` completed; `▯▯▮▯▯ ! │ retry undo` error.
 - Setup states: `○ setup`, `↓ ▮▮▮▯▯ 76% │ ✖` downloading, `↓ ▯▮▮▯▯ │ ✖` preparing, `✓ ▮▮▮▮▮ 100% │ ○` ready, `▯▯▮▯▯ ! │ retry setup`.

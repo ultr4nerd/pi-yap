@@ -80,7 +80,8 @@ const HANDLES_LONG_AUDIO = (entry: ModelEntry) => entry.family === "whisper" || 
 function runOptions(model: TranscribeModel, opts: DecodeOptions, signal?: AbortSignal) {
 	const language = languageFor(model, opts.language, opts.languages);
 	const style = model.supports("transcript_style") ? opts.style : undefined;
-	return { ...(language ? { language } : {}), ...(style ? { transcriptStyle: style } : {}), ...(signal ? { signal } : {}) };
+	// No timestamps: the default ("auto") computes the richest kind, which pi-yap never uses.
+	return { timestamps: "none" as const, ...(language ? { language } : {}), ...(style ? { transcriptStyle: style } : {}), ...(signal ? { signal } : {}) };
 }
 
 export class LocalProvider implements Provider {
@@ -275,7 +276,6 @@ export interface RemoteConfig {
 export type KeyLookup = (piProvider: string) => Promise<string | undefined>;
 
 export class RemoteProvider implements Provider {
-	readonly remote = true;
 	readonly needsDownload = false;
 	readonly streaming = false;
 	readonly wholeAudio = false;
@@ -296,6 +296,10 @@ export class RemoteProvider implements Provider {
 
 	get kind() {
 		return this.config.kind;
+	}
+	/** Audio leaves this machine for another one (a server on this machine or the LAN is not counted as cloud). */
+	get remote() {
+		return !isLocalUrl(this.config.baseUrl);
 	}
 	get key() {
 		return `${this.config.kind}:${this.config.model}`;
@@ -354,7 +358,24 @@ export class RemoteProvider implements Provider {
 		}
 	}
 
+	/** Never let the key reach a message, a log or the UI, even if a server echoes it back. */
+	private redact(text: string): string {
+		return this.key_ ? text.split(this.key_).join("[key]") : text;
+	}
+
 	async decode(pcm: Float32Array, opts: DecodeOptions, signal: AbortSignal): Promise<string> {
+		try {
+			return await this.request(pcm, opts, AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
+		} catch (e) {
+			if (signal.aborted) throw signal.reason ?? e; // cancelled by the user: not an error
+			const err = e as Error & { cause?: { code?: string; message?: string } };
+			if (err.name === "TimeoutError") throw new Error(`${this.config.label} did not answer in ${REQUEST_TIMEOUT_MS / 1000}s`);
+			const cause = err.cause?.code ?? err.cause?.message;
+			throw new Error(this.redact(err.message === "fetch failed" ? `${this.config.label} unreachable${cause ? ` (${cause})` : ""}` : err.message));
+		}
+	}
+
+	private async request(pcm: Float32Array, opts: DecodeOptions, signal: AbortSignal): Promise<string> {
 		const form = new FormData();
 		form.append("file", new Blob([encodeWav(pcm)], { type: "audio/wav" }), "speech.wav");
 		form.append("model", this.config.model);
@@ -367,7 +388,13 @@ export class RemoteProvider implements Provider {
 			const message = /"message"\s*:\s*"([^"]+)"/.exec(detail)?.[1] ?? detail.slice(0, 160);
 			throw new Error(`${this.config.label}: HTTP ${res.status}${message ? ` · ${message}` : ""}`);
 		}
-		const json = (await res.json()) as { text?: unknown };
+		const body = await res.text();
+		let json: { text?: unknown };
+		try {
+			json = JSON.parse(body) as { text?: unknown };
+		} catch {
+			throw new Error(`${this.config.label} returned something that is not a transcription (${res.headers.get("content-type") ?? "no content type"})`);
+		}
 		if (typeof json.text !== "string") throw new Error(`${this.config.label} returned no text`);
 		return json.text.trim();
 	}
@@ -376,6 +403,19 @@ export class RemoteProvider implements Provider {
 }
 
 const trimSlash = (url: string) => url.replace(/\/+$/, "");
+
+/** A request that gets no answer this long fails (with retry), instead of processing forever. */
+export const REQUEST_TIMEOUT_MS = 60_000;
+
+/** Loopback and private-network addresses: a server there is not "the cloud". */
+export function isLocalUrl(url: string): boolean {
+	try {
+		const host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+		return host === "localhost" || host.endsWith(".local") || host === "::1" || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+	} catch {
+		return false;
+	}
+}
 
 /** 16 kHz mono PCM16 WAV: what every OpenAI-compatible server accepts. */
 export function encodeWav(pcm: Float32Array): ArrayBuffer {

@@ -73,9 +73,13 @@ export class Engine {
  * that cannot (some Canary/Parakeet builds) gets the first preferred language it speaks.
  */
 export function languageFor(model: TranscribeModel, setting: string, preferred: readonly string[]): string | undefined {
+	// The model's own label: Nemotron, for instance, knows "es-US" and "es-ES", not "es".
 	const speaks = (l: string) => model.capabilities.languages.find((x) => x === l || x.startsWith(`${l}-`) || l.startsWith(`${x}-`));
-	if (setting && setting !== "auto") return speaks(setting) ? setting : undefined;
+	if (setting && setting !== "auto") return speaks(setting);
 	if (model.capabilities.supportsLanguageDetect) return undefined;
-	for (const l of preferred) if (speaks(l)) return l;
+	for (const l of preferred) {
+		const label = speaks(l);
+		if (label) return label;
+	}
 	return undefined;
 }

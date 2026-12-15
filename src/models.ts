@@ -166,7 +166,9 @@ function acquireLock(entry: ModelEntry): () => void {
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
 			const owner = Number(readFileSync(lock, "utf8").trim());
-			if (owner && owner !== process.pid && isAlive(owner)) throw new Error("this model is already downloading in another pi window");
+			// A live owner holds it, unless the lock is so old that its pid was surely reused.
+			const fresh = Date.now() - statSync(lock).mtimeMs < 6 * 3600_000;
+			if (owner && owner !== process.pid && isAlive(owner) && fresh) throw new Error("this model is already downloading in another pi window");
 			rmSync(lock, { force: true }); // stale
 		}
 	}

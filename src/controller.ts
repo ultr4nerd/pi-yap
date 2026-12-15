@@ -98,6 +98,8 @@ export class Controller {
 	/** Speech that arrived before the take existed, handed over in order once it does. */
 	private early: { pcm: Float32Array; probs: number[] | undefined }[] = [];
 	private capture: CaptureHandle | undefined;
+	/** Until the device has closed: chunks delivered while stopping still belong to the take. */
+	private capturing = false;
 	private abort: AbortController | undefined;
 	private ticker: ReturnType<typeof setInterval> | undefined;
 	private expiry: ReturnType<typeof setTimeout> | undefined;
@@ -177,6 +179,7 @@ export class Controller {
 		this.speech = new SpeechBuffer();
 		this.framer = new Framer();
 		this.early = [];
+		this.capturing = true;
 		this.set({ kind: "recording", gen, startedAt: this.deps.now() });
 		this.animate(100);
 		this.limit = setTimeout(() => {
@@ -218,7 +221,7 @@ export class Controller {
 		try {
 			const capture = await this.deps.openCapture(
 				(s) => {
-					if (this.gen !== gen || this.phase.kind !== "recording") return;
+					if (this.gen !== gen || !this.capturing) return;
 					this.recordedSamples += s.length;
 					if (!this.heardSignal && s.some((x) => x !== 0)) this.heardSignal = true;
 					if (this.meter.push(s)) this.deps.changed();
@@ -248,15 +251,17 @@ export class Controller {
 		const p = this.phase;
 		if (p.kind !== "recording") return;
 		const gen = p.gen;
-		const audioMs = (this.recordedSamples / SAMPLE_RATE) * 1000;
 		const startedAt = this.deps.now();
-		this.set({ kind: "processing", gen, startedAt, audioMs });
+		this.set({ kind: "processing", gen, startedAt, audioMs: (this.recordedSamples / SAMPLE_RATE) * 1000 });
 		this.animate(SCAN_STEP_MS);
 		this.clearLimit();
 		const capture = this.capture;
 		this.capture = undefined;
+		// The recorder resolves stop() after delivering every chunk of the take: keep them.
 		await capture?.stop().catch(() => {});
+		this.capturing = false;
 		if (this.gen !== gen) return;
+		const audioMs = (this.recordedSamples / SAMPLE_RATE) * 1000;
 		const filter = this.filter;
 		this.framer.flush((frame) => filter?.push(frame));
 		await filter?.finish();
@@ -324,6 +329,7 @@ export class Controller {
 		} else if (p.kind === "error") {
 			// Discards only the failed session and its audio; earlier dictations stay.
 			this.gen++;
+			this.lastError = undefined;
 			this.set({ kind: "idle" });
 		}
 	}
@@ -376,6 +382,7 @@ export class Controller {
 
 	/** Stops capture, VAD, provider work and timers of the current session (not its audio for retry). */
 	private resetSession(): void {
+		this.capturing = false;
 		this.stopAnimation();
 		this.clearExpiry();
 		this.clearLimit();

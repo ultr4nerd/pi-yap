@@ -94,12 +94,26 @@ function chunkedTake(provider: Provider, opts: TakeOptions): Take {
 	let preview: Partial = { committed: "", tentative: "" };
 	/** The open chunk the preview belongs to: once that chunk is cut, its decoded text replaces it. */
 	let previewStart = -1;
+	/** The last preview of a chunk just cut, shown until that chunk's decoded text arrives. */
+	let bridge = "";
 	let lastSamples = 0;
 	let lastAt = 0;
 	let running: Promise<void> | undefined;
 	let previewAbort: AbortController | undefined;
 	let closed = false;
 	const timer = previews ? setInterval(tick, 100) : undefined;
+	// Not caught up = a cut chunk is still decoding (the tick waits for it); notice cuts anyway.
+	const noticeCut = () => {
+		const start = transcriber.samples - transcriber.openAudio.length;
+		if (start !== openStart && previewStart >= 0) {
+			openStart = start;
+			bridge = `${preview.committed} ${preview.tentative}`.trim();
+			agreement = new Agreement();
+			preview = { committed: "", tentative: "" };
+			previewStart = -1;
+			lastSamples = 0;
+		}
+	};
 	timer?.unref?.();
 
 	function tick() {
@@ -107,10 +121,13 @@ function chunkedTake(provider: Provider, opts: TakeOptions): Take {
 		const open = transcriber.openAudio;
 		const start = transcriber.samples - open.length;
 		if (start !== openStart) {
-			// A chunk was cut: its text is committed now; the preview starts over on the new one.
+			// A chunk was cut: the preview starts over on the new one; the old preview bridges
+			// the gap until the cut chunk's decoded text arrives.
 			openStart = start;
+			bridge = previewStart >= 0 ? `${preview.committed} ${preview.tentative}`.trim() : "";
 			agreement = new Agreement();
 			preview = { committed: "", tentative: "" };
+			previewStart = -1;
 			lastSamples = 0;
 		}
 		const now = Date.now();
@@ -146,12 +163,18 @@ function chunkedTake(provider: Provider, opts: TakeOptions): Take {
 	};
 
 	return {
-		push: (pcm, probs) => transcriber.push(pcm, probs),
+		push: (pcm, probs) => {
+			transcriber.push(pcm, probs);
+			if (previews) noticeCut();
+		},
 		get partial() {
-			// A preview only counts for the chunk that is still open; a cut chunk speaks through its decoded text.
+			// A preview only counts for the chunk that is still open; a cut chunk speaks through
+			// its decoded text, bridged by its last preview while it decodes.
 			const current = previewStart === transcriber.samples - transcriber.openAudio.length && transcriber.openAudio.length > 0;
 			const p = current ? preview : { committed: "", tentative: "" };
-			const committed = joinTranscripts([transcriber.decodedText, p.committed]);
+			const pending = transcriber.caughtUp ? "" : bridge;
+			if (transcriber.caughtUp) bridge = "";
+			const committed = joinTranscripts([transcriber.decodedText, pending, p.committed]);
 			return committed || p.tentative ? { committed, tentative: p.tentative } : undefined;
 		},
 		async finish(signal) {

@@ -17,7 +17,7 @@ Error       ─────────────────── ▯▯▮�
 
 - **Live text**: while you speak, the words appear muted at the cursor. They become real text once, as a single undoable edit, never sent on their own.
 - **Only speech is transcribed**: [Silero VAD](https://github.com/snakers4/silero-vad) drops silence and room noise, so models do not invent words out of pauses.
-- **Long takes finish fast**: speech is cut at real pauses (~30 s chunks) and transcribed while you keep talking.
+- **Long takes finish fast**: speech is cut at real pauses (~30 s chunks) and transcribed while you keep talking (models that window long audio themselves, like Whisper and Parakeet Ultra, get the whole take at the end).
 - **Safe**: cancel at any moment; late results of a cancelled take are ignored; `undo` reverts exactly the dictation, nothing you typed.
 - **Any provider**: a local model on your machine (private, offline), OpenAI, Groq, or any OpenAI-compatible server.
 
@@ -48,7 +48,7 @@ Nothing is chosen or downloaded on install. `○ setup` (or `/yap-settings`) ope
 | | |
 |---|---|
 | **Mouse / touch** | Click the glyphs on the border (pi's fullscreen mode, the default). Each target includes the space next to it; the space between `■` and `✖` belongs to neither. |
-| **Keyboard** | `ctrl+alt+r` starts, and stops and keeps. In an error it retries. `Esc` cancels a take, or discards an error, while the agent is idle (while the agent works, `Esc` still interrupts it). pi's own undo also reverts a dictation in one step. |
+| **Keyboard** | `ctrl+alt+r` starts, and stops and keeps. In an error it retries. `Esc` cancels a take, or dismisses an error, while the agent is idle (while the agent works, `Esc` still interrupts it). pi's own undo also reverts a dictation in one step. |
 | **Commands** | `/yap` toggles · `/yap start · stop · cancel · retry · undo · status` · `/yap-settings` |
 
 While provisional text is showing, Enter does not send: those words are not in your prompt yet. A take stops by itself after 15 minutes and keeps what was said.
@@ -63,7 +63,9 @@ While provisional text is showing, Enter does not send: those words are not in y
 | **OpenAI-compatible server** (whisper.cpp server, speaches, LocalAI…) | that server | no | its URL; a key if it asks for one |
 
 - **Local models** come from the curated [@handy-computer/models](https://www.npmjs.com/package/@handy-computer/models) catalog, recommended for your languages. Streaming models report text natively; batch models re-transcribe the take so far about every 0.7 s and show the words two passes agree on. Metal on Apple silicon; if the GPU runs out of memory, the CPU takes over.
-- **API keys** are never stored by pi-yap. They come from an API key you added to pi for that provider, or from `$OPENAI_API_KEY` / `$GROQ_API_KEY`. A ChatGPT subscription login in pi is not an API key and cannot transcribe. Setup proves the key works with a tiny transcription. Cloud providers get no preview passes (each would be a paid request); long takes are still sent in chunks while you talk.
+- **API keys** are never stored by pi-yap, nor shown in logs or errors. They come from an API key you added to pi for that provider, or from `$OPENAI_API_KEY` / `$GROQ_API_KEY`. A ChatGPT subscription login in pi is not an API key and cannot transcribe. Setup proves the key works with a tiny transcription, and a new choice is kept only once that succeeds.
+- **Cloud privacy**: choosing a cloud provider (or a server outside your network) asks first. Cloud providers get no preview passes (each would be a paid request), but takes longer than ~45 s are sent in chunks while you talk: cancelling stops further chunks, not the ones already sent. A server that does not answer in 60 s fails with `retry`.
+- **Local models** are released from memory after 10 idle minutes (the next take reloads them while it is already listening).
 
 ## Settings
 
@@ -83,7 +85,7 @@ While provisional text is showing, Enter does not send: those words are not in y
 - `partials`: `auto` shows live text where it is real and free; `off` shows text only when the take ends.
 - `style`: `clean` drops fillers where the model supports it.
 - `shortcut`: `""` disables it.
-- `provider`, `model`, `baseUrl`, `apiKeyEnv` can seed the provider choice; once you pick one in `/yap-settings`, that choice wins.
+- `provider`, `model`, `baseUrl`, `apiKeyEnv` can seed the provider choice (global settings only: a project cannot redirect your speech); once you pick one in `/yap-settings`, that choice wins.
 
 ## Models on disk
 
@@ -98,7 +100,8 @@ Local models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else 
 - **Errors** are explained in `/yap status` (and setup errors in `/yap-settings`), not in the rail. A log is kept in `~/.pi/agent/pi-yap/pi-yap.log`.
 - **The composer** is not replaced: pi-yap wraps whatever editor is active, pi's own or another extension's.
 - **Prompt history after `/reload`**: pi does not carry the ↑ history into a custom editor after a reload (this happens with any extension that installs one). A fresh start or `pi -c` keeps it.
-- **Platforms**: macOS (Apple silicon and Intel), Linux glibc x64/arm64, Windows x64. Microphone capture and transcription use prebuilt native modules; Linux needs `libasound2` (ALSA). There are no builds for Alpine/musl or Termux.
+- **Platforms**: macOS (Apple silicon and Intel), Linux glibc x64/arm64, Windows x64. Microphone capture and transcription use prebuilt native modules; Linux needs `libasound2` (ALSA). There are no builds for Alpine/musl or Termux. On Windows without symlink permission, a cached model is copied into the snapshot and takes twice the space.
+- **Languages**: some local models cannot detect the language; with `"language": "auto"` they use the first of your `languages` they speak.
 
 ## Development
 
@@ -113,7 +116,7 @@ PI_YAP_AUDIO_FILE=speech.f32 pi        # feed a 16 kHz mono f32le file instead o
 
 ## Credits
 
-Voice activity detection and chunking are ported from [Pi Voice](https://github.com/earendil-works/pi-voice) (MIT), which builds on [Handy](https://github.com/cjpais/handy). Transcription runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp); capture uses [@handy-computer/recorder](https://www.npmjs.com/package/@handy-computer/recorder). The bundled Silero VAD model is MIT (see `models/README.md`).
+Voice activity detection and chunking are ported from [Pi Voice](https://github.com/earendil-works/pi-voice) (MIT), which builds on [Handy](https://github.com/cjpais/handy) (MIT); see `THIRD_PARTY_NOTICES.md`. Transcription runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp); capture uses [@handy-computer/recorder](https://www.npmjs.com/package/@handy-computer/recorder). The bundled Silero VAD model is MIT (see `models/README.md`).
 
 ## License
 

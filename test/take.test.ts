@@ -74,3 +74,37 @@ test("cancelling a take aborts its provider work", async () => {
 	await assert.rejects(finishing);
 	assert.ok(aborted);
 });
+
+test("cutting a chunk does not blank the live text while that chunk decodes", async () => {
+	const { FRAME } = await import("../src/vad.ts");
+	let release: (t: string) => void = () => {};
+	let calls = 0;
+	const take = await createTake(
+		{
+			...fakeProvider(async (pcm) => {
+				calls++;
+				if (calls === 2) return new Promise<string>((r) => (release = r)); // the cut chunk decodes slowly
+				void pcm;
+				return "uno dos tres";
+			}),
+		},
+		{ language: "auto", languages: [], style: "clean", partials: true, onPartial() {} },
+	);
+	// 46 s of speech with a pause at 30 s: the first 30 s become a chunk once cut.
+	const seconds = 46;
+	const frames = Math.floor((seconds * 16000) / FRAME);
+	for (let i = 0; i < frames; i += 50) {
+		const n = Math.min(50, frames - i);
+		const probs = Array.from({ length: n }, (_, k) => (Math.abs(((i + k) * FRAME) / 16000 - 30) < 0.4 ? 0.01 : 0.9));
+		take.push(new Float32Array(n * FRAME), probs);
+		if (i === 0) await new Promise((r) => setTimeout(r, 900)); // a preview of the open chunk lands
+	}
+	await new Promise((r) => setTimeout(r, 0)); // the cut chunk's decode starts on the next tick
+	assert.equal(calls, 2, "one preview, then the cut chunk started decoding");
+	const during = take.partial;
+	assert.equal(`${during?.committed} ${during?.tentative}`.trim(), "uno dos tres", "the cut chunk's last preview stays while it decodes");
+	release("texto del primer trozo");
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(take.partial?.committed, "texto del primer trozo", "then its decoded text replaces it");
+	await take.finish(new AbortController().signal).catch(() => {});
+});

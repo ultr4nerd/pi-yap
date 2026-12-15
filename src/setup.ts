@@ -42,6 +42,10 @@ export interface SetupDeps {
 	missing(): Missing | undefined;
 	changed(): void;
 	log?(message: string): void;
+	/** The target is ready (download and preparation succeeded): the choice can be kept. */
+	ready?(target: SetupTarget): void;
+	/** Setup was cancelled or its error dismissed: the previous choice applies again. */
+	abandoned?(target: SetupTarget): void;
 }
 
 /** Setup completed stays this long, then the rail returns to idle by itself. */
@@ -105,10 +109,22 @@ export class Setup {
 	}
 
 	cancel(): void {
-		const k = this.phase.kind;
-		if (k !== "downloading" && k !== "preparing") return;
+		const p = this.phase;
+		if (p.kind !== "downloading" && p.kind !== "preparing") return;
 		this.gen++;
 		this.stop();
+		this.deps.abandoned?.(p.target);
+		this.set(this.idlePhase());
+	}
+
+	/** Esc on a setup error: leave it, back to whatever was usable before. */
+	dismiss(): void {
+		const p = this.phase;
+		if (p.kind !== "error") return;
+		this.gen++;
+		this.stop();
+		this.lastError = undefined;
+		this.deps.abandoned?.(p.target);
 		this.set(this.idlePhase());
 	}
 
@@ -185,6 +201,7 @@ export class Setup {
 		if (this.gen !== gen) return;
 		this.stop();
 		this.lastError = undefined;
+		this.deps.ready?.(target);
 		this.set({ kind: "done", gen, downloaded });
 		this.doneTimer = setTimeout(() => {
 			if (this.phase.kind === "done" && this.phase.gen === gen) this.finish();

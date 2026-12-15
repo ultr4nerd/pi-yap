@@ -142,6 +142,11 @@ export class Composer {
 		return true;
 	}
 
+	/** True once an editor pi-yap can draw on is attached. */
+	get attached(): boolean {
+		return this.editor !== undefined;
+	}
+
 	/** Inserts at the cursor as one undo step; returns the composer text after it. */
 	commit(text: string): string | undefined {
 		const ed = this.editor;
@@ -198,7 +203,11 @@ function renderWithGhost(ed: EditorLike, render: (w: number) => string[], width:
 		st.lines[st.cursorLine] = line.slice(0, col) + insertion + line.slice(col);
 		st.cursorCol = to;
 		const rows = render(width);
-		paintGhost(ed, rows, width, st.cursorLine, from, to, p);
+		try {
+			paintGhost(ed, rows, width, st.cursorLine, from, to, p);
+		} catch {
+			// Unexpected editor internals: show the text unstyled rather than break rendering.
+		}
 		return rows;
 	} finally {
 		st.lines = saved.lines;

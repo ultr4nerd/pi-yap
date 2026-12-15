@@ -3,7 +3,7 @@
  * Only speech reaches the transcription provider: models do not hallucinate words out of
  * silence or room noise, long pauses cost nothing, and "nothing was said" is a real answer.
  *
- * Ported from Pi Voice (MIT, github.com/earendil-works/pi-voice, src/vad.ts), whose
+ * Ported from Pi Voice (MIT, github.com/earendil-works/pi-voice; notice in THIRD_PARTY_NOTICES.md, src/vad.ts), whose
  * constants come from Handy's SmoothedVad (github.com/cjpais/handy).
  */
 import { fileURLToPath } from "node:url";
@@ -108,10 +108,12 @@ export class SpeechFilter {
 	keptSamples = 0;
 	private readonly openScorer: () => Promise<Scorer>;
 	private readonly onSpeech: OnSpeech;
+	private readonly onFailure: (e: unknown) => void;
 
-	constructor(options: { openScorer: () => Promise<Scorer>; onSpeech: OnSpeech; hangoverMs: number }) {
+	constructor(options: { openScorer: () => Promise<Scorer>; onSpeech: OnSpeech; hangoverMs: number; onFailure?: (e: unknown) => void }) {
 		this.openScorer = options.openScorer;
 		this.onSpeech = options.onSpeech;
+		this.onFailure = options.onFailure ?? (() => {});
 		this.gate = new SpeechGate({ prefillFrames: framesFor(PREFILL_MS), onsetFrames: framesFor(ONSET_MS), hangoverFrames: framesFor(options.hangoverMs) });
 	}
 
@@ -183,9 +185,10 @@ export class SpeechFilter {
 		}
 	}
 
-	private fail(_e: unknown): void {
+	private fail(e: unknown): void {
 		if (this.failed) return;
 		this.failed = true;
+		this.onFailure(e);
 		this.keep(this.gate.takeWithheld());
 		this.release();
 	}
@@ -196,7 +199,11 @@ export class SpeechFilter {
 		this.keptSamples += pcm.length;
 		const whole = frames.filter((f) => f.samples.length === FRAME);
 		const probs = whole.every((f) => f.prob !== undefined) ? whole.map((f) => f.prob!) : undefined;
-		this.onSpeech(pcm, probs);
+		try {
+			this.onSpeech(pcm, probs);
+		} catch {
+			// The consumer's problem; the audio is already counted and the take goes on.
+		}
 	}
 
 	private release(): void {
@@ -237,22 +244,25 @@ export class Vad {
 	private model: Promise<TranscribeModel> | undefined;
 	private disposed = false;
 
-	private loaded(): Promise<TranscribeModel> {
-		if (this.disposed) return Promise.reject(new Error("pi-yap is shutting down"));
+	private async loaded(): Promise<TranscribeModel> {
+		if (this.disposed) throw new Error("pi-yap is shutting down");
 		this.model ??= transcribeLib()
 			.then((t) => t.TranscribeModel.load(MODEL_PATH))
 			.catch((e) => {
 				this.model = undefined; // a failed load is retried by the next take
 				throw e;
 			});
-		return this.model;
+		const model = await this.model;
+		if (this.disposed) throw new Error("pi-yap is shutting down");
+		return model;
 	}
 
-	createFilter(onSpeech: OnSpeech, streaming: boolean): SpeechFilter {
+	createFilter(onSpeech: OnSpeech, streaming: boolean, onFailure?: (e: unknown) => void): SpeechFilter {
 		return new SpeechFilter({
 			openScorer: () => this.openScorer(),
 			onSpeech,
 			hangoverMs: streaming ? STREAMING_HANGOVER_MS : OFFLINE_HANGOVER_MS,
+			onFailure,
 		});
 	}
 

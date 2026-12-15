@@ -16,8 +16,13 @@ export class Log {
 	}
 
 	write(message: string): void {
-		const line = `${new Date().toISOString()} ${message}`;
-		this.recent.push(line.slice(11, 19) + line.slice(24));
+		const now = new Date();
+		const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+		// Local time, like the rest of the user's day; the offset keeps it unambiguous.
+		const off = -now.getTimezoneOffset();
+		const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} ${off >= 0 ? "+" : "-"}${pad(Math.floor(Math.abs(off) / 60))}${pad(Math.abs(off) % 60)}`;
+		const line = `${stamp} ${message}`;
+		this.recent.push(`${stamp.slice(11, 19)} ${message}`);
 		if (this.recent.length > 20) this.recent.shift();
 		try {
 			mkdirSync(dirname(this.path), { recursive: true });

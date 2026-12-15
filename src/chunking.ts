@@ -3,7 +3,7 @@
  * decoded while the user keeps talking, so stopping a long dictation only waits for the
  * last chunk. Models that window long audio themselves get the whole take.
  *
- * Ported from Pi Voice (MIT, github.com/earendil-works/pi-voice, src/chunking.ts):
+ * Ported from Pi Voice (MIT, github.com/earendil-works/pi-voice; notice in THIRD_PARTY_NOTICES.md, src/chunking.ts):
  * Silero's get_speech_timestamps segmentation, cut candidates in the middle of pauses,
  * and the greedy cut plan. `ChunkedTranscriber` additionally exposes the open chunk and
  * the text decoded so far, for live provisional text.

@@ -394,3 +394,29 @@ test("stopping before the microphone opened releases it (no microphone left open
 	assert.equal(opened, 1);
 	assert.equal(stopped, 1, "the late microphone is closed right away");
 });
+
+test("audio the microphone delivers while it is closing still belongs to the take", async () => {
+	let onAudio: (s: Float32Array) => void = () => {};
+	const kept: number[] = [];
+	const speech = () => Float32Array.from({ length: 480 }, (_, i) => 0.3 * Math.sin(i / 3));
+	const c = new Controller({
+		now: () => 0,
+		async openCapture(a) {
+			onAudio = a;
+			// Like @handy-computer/recorder: stop() delivers the last chunks before resolving.
+			return { stop: async () => { for (let i = 0; i < 10; i++) onAudio(speech()); } };
+		},
+		createFilter: (onSpeech) => ({ push: (f: Float32Array) => { kept.push(f.length); onSpeech(f, undefined); }, finish: async () => {}, discard() {}, get keptSamples() { return kept.reduce((n, x) => n + x, 0); }, failed: false }),
+		createTake: async () => ({ push() {}, partial: undefined, finish: async () => "fin", cancel() {} }),
+		transcribe: async () => "",
+		commit: () => "x",
+		revert: () => true,
+		composerText: () => "x",
+		changed() {},
+	});
+	await c.start();
+	for (let i = 0; i < 10; i++) onAudio(speech());
+	await c.stop();
+	assert.equal(kept.reduce((n, x) => n + x, 0), 20 * 480, "the 10 chunks delivered during stop() are not dropped");
+	assert.equal(c.phase.kind === "completed" && Math.round(c.phase.audioMs), 600);
+});
