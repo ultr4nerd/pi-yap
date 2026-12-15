@@ -21,7 +21,7 @@ Error       ─────────────────── ▯▯▮�
 - **Safe**: cancel at any moment; late results of a cancelled take are ignored; `undo` reverts exactly the dictation, nothing you typed.
 - **Any provider**: a local model on your machine (private, offline), OpenAI, Groq, or any OpenAI-compatible server.
 
-Tested with pi 1.10. Interactive terminal (TUI) only; works at 32 columns and up, mouse or keyboard.
+Tested with pi 1.10. Interactive terminal (TUI) only; works at 32 columns and up, mouse or keyboard. On a machine with no usable microphone (a server, a laptop with its lid closed) the border stays plain, and the `○` appears by itself once one is available.
 
 ## Install
 
@@ -77,7 +77,8 @@ While provisional text is showing, Enter does not send: those words are not in y
   "languages": ["es", "en"],
   "partials": "auto",
   "style": "clean",
-  "shortcut": "ctrl+alt+r"
+  "shortcut": "ctrl+alt+r",
+  "rail": "auto"
 }
 ```
 
@@ -85,6 +86,7 @@ While provisional text is showing, Enter does not send: those words are not in y
 - `partials`: `auto` shows live text where it is real and free; `off` shows text only when the take ends.
 - `style`: `clean` drops fillers where the model supports it.
 - `shortcut`: `""` disables it.
+- `rail`: `auto` shows the controls only where a microphone can work (checked every 30 s without opening the device); `always` / `never` force it.
 - `provider`, `model`, `baseUrl`, `apiKeyEnv` can seed the provider choice (global settings only: a project cannot redirect your speech); once you pick one in `/yap-settings`, that choice wins.
 
 ## Models on disk
@@ -96,7 +98,7 @@ Local models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else 
 
 ## Good to know
 
-- **The microphone is the one on the machine running pi.** Through SSH or a remote terminal (including a phone), audio is captured on the host. A laptop with its lid closed has no microphone: the take ends in `▯▯▮▯▯ ! │ undo` and `/yap status` says why.
+- **The microphone is the one on the machine running pi.** Through SSH or a remote terminal (including a phone), audio is captured on the host. Where there is none (a server, a laptop with its lid closed and no other microphone), pi-yap hides itself; with the lid closed it uses another microphone if there is one (a headset, a display, a phone). `/yap status` says which.
 - **Errors** are explained in `/yap status` (and setup errors in `/yap-settings`), not in the rail. A log is kept in `~/.pi/agent/pi-yap/pi-yap.log`.
 - **The composer** is not replaced: pi-yap wraps whatever editor is active, pi's own or another extension's.
 - **Prompt history after `/reload`**: pi does not carry the ↑ history into a custom editor after a reload (this happens with any extension that installs one). A fresh start or `pi -c` keeps it.

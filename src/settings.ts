@@ -30,6 +30,8 @@ export interface YapSettings {
 	shortcut: string;
 	/** Languages for recommendations, and the fallback for models that cannot detect the language. */
 	languages: string[];
+	/** "auto": the rail shows only where a microphone can work; "always" / "never" force it. */
+	rail: "auto" | "always" | "never";
 }
 
 export const DEFAULTS: Omit<YapSettings, "choice"> = {
@@ -38,6 +40,7 @@ export const DEFAULTS: Omit<YapSettings, "choice"> = {
 	style: "clean",
 	shortcut: "ctrl+alt+r",
 	languages: ["es", "en"],
+	rail: "auto",
 };
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -64,6 +67,7 @@ export function resolveSettings(raw: unknown, saved: ProviderChoice | undefined)
 		style: m.style === "verbatim" ? "verbatim" : "clean",
 		shortcut: typeof m.shortcut === "string" ? m.shortcut.trim() : DEFAULTS.shortcut,
 		languages: langs.length ? langs : DEFAULTS.languages,
+		rail: m.rail === "always" || m.rail === "never" ? m.rail : "auto",
 	};
 }
 

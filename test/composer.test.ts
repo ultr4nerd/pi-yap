@@ -186,3 +186,11 @@ test("Esc in an error discards it (a keyboard way out), only while the agent is 
 	ed.handleInput("\x1b");
 	assert.deepEqual(acts, ["undo"]);
 });
+
+test("no rail when dictation cannot work here: the plain border, nothing clickable", () => {
+	const { ed, composer } = setup("Hola");
+	composer.host = { ...composer.host!, view: () => undefined };
+	const top = ed.render(40)[0]!;
+	assert.equal(strip(top), "─".repeat(40));
+	assert.equal(composer.controlHits.length, 0);
+});

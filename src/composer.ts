@@ -17,7 +17,8 @@ import { fitInsertion } from "./join.ts";
 import { type Action, type Hit, type Painter, renderRail, type View } from "./rail.ts";
 
 export interface ComposerHost {
-	view(): View;
+	/** Undefined hides the rail (dictation cannot work on this machine). */
+	view(): View | undefined;
 	provisional(): string | undefined;
 	painter(): Painter;
 	act(action: Action): void;
@@ -93,8 +94,12 @@ export class Composer {
 		const topBorder = ed.renderTopBorder.bind(ed);
 		ed.renderTopBorder = (width: number, hidden: number) => {
 			const host = self.host;
-			if (!host || self.editor !== ed) return topBorder(width, hidden);
-			const rail = renderRail(host.view(), host.painter(), width - MIN_LEFT - 3);
+			const view = host && self.editor === ed ? host.view() : undefined;
+			if (!host || !view) {
+				self.hits = [];
+				return topBorder(width, hidden);
+			}
+			const rail = renderRail(view, host.painter(), width - MIN_LEFT - 3);
 			if (!rail) {
 				self.hits = [];
 				return topBorder(width, hidden);

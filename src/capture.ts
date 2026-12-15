@@ -60,12 +60,75 @@ const loadRecorder = () => (recorderLib ??= import("@handy-computer/recorder"));
 
 const audioFile = () => process.env.PI_YAP_AUDIO_FILE;
 
+export type Microphone =
+	| { ok: true; /** A specific device to open; undefined = the system default. */ device?: string; name?: string }
+	| { ok: false; reason: string };
+
+const BUILT_IN = /BuiltIn|Built-in|MacBook.*Microphone|Internal Microphone/i;
+
+/** macOS only: true when a laptop's lid is closed (its built-in microphone then records silence). */
+async function lidClosed(): Promise<boolean> {
+	if (process.platform !== "darwin") return false;
+	try {
+		const { execFile } = await import("node:child_process");
+		const out = await new Promise<string>((resolve) =>
+			execFile("ioreg", ["-r", "-k", "AppleClamshellState", "-d", "1"], { timeout: 2000 }, (_e, stdout) => resolve(String(stdout ?? ""))),
+		);
+		return /"AppleClamshellState" = Yes/.test(out);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Whether dictation can capture anything on this machine, decided without opening a
+ * device (that would light the OS microphone indicator): an input device exists, access
+ * is not denied, and it is not a laptop's built-in microphone with the lid closed.
+ * With the lid closed, another microphone (headset, display, phone) is chosen instead.
+ */
+export async function probeMicrophone(): Promise<Microphone> {
+	if (audioFile()) return { ok: true };
+	let lib: RecorderLib;
+	try {
+		lib = await loadRecorder();
+	} catch (e) {
+		// e.g. Linux without libasound: no way to capture audio at all.
+		return { ok: false, reason: `audio capture is unavailable here (${e instanceof Error ? e.message.split("\n")[0] : String(e)})` };
+	}
+	let inputs: InputLike[];
+	try {
+		inputs = await lib.listInputDevices();
+	} catch (e) {
+		return { ok: false, reason: `could not list microphones (${e instanceof Error ? e.message : String(e)})` };
+	}
+	return chooseMicrophone(inputs, await lidClosed(), lib.permissionStatus());
+}
+
+export interface InputLike {
+	id: string;
+	name: string;
+	isDefault: boolean;
+	isMonitor: boolean;
+}
+
+/** The decision itself, without hardware: see probeMicrophone. */
+export function chooseMicrophone(devices: readonly InputLike[], lid: boolean, permission: string): Microphone {
+	if (permission === "denied") return { ok: false, reason: `microphone access denied: ${PERMISSION_HINT}` };
+	const inputs = devices.filter((d) => !d.isMonitor);
+	if (!inputs.length) return { ok: false, reason: "no microphone on this machine" };
+	if (!lid) return { ok: true };
+	const usable = inputs.filter((d) => !BUILT_IN.test(d.id) && !BUILT_IN.test(d.name));
+	if (!usable.length) return { ok: false, reason: "the laptop lid is closed and its built-in microphone is the only one" };
+	const pick = usable.find((d) => d.isDefault) ?? usable[0]!;
+	return { ok: true, device: pick.id, name: pick.name };
+}
+
 export async function microphonePermission(): Promise<string> {
 	if (audioFile()) return "granted";
 	return (await loadRecorder()).permissionStatus();
 }
 
-export async function openCapture(sinks: CaptureSinks): Promise<Capture> {
+export async function openCapture(sinks: CaptureSinks, device?: string): Promise<Capture> {
 	const file = audioFile();
 	if (file) return openFile(file, sinks);
 	const { Recorder, SPEECH } = await loadRecorder();
@@ -73,6 +136,7 @@ export async function openCapture(sinks: CaptureSinks): Promise<Capture> {
 	try {
 		recorder = await Recorder.open({
 			...SPEECH,
+			...(device ? { device } : {}),
 			collect: false, // the controller keeps its own copy, needed for live partials anyway
 			onChunk: ({ samples }) => sinks.onAudio(samples),
 			onFailure: (e) => sinks.onFailure(captureError(e, false)),

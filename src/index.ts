@@ -16,7 +16,7 @@
  */
 import { CustomEditor, type ExtensionAPI, type ExtensionContext, getAgentDir, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { type CaptureError, microphonePermission, openCapture, PERMISSION_HINT } from "./capture.ts";
+import { type CaptureError, type Microphone, microphonePermission, openCapture, PERMISSION_HINT, probeMicrophone } from "./capture.ts";
 import { painterFor } from "./colors.ts";
 import { Composer } from "./composer.ts";
 import { Controller } from "./controller.ts";
@@ -100,6 +100,29 @@ export default function yap(pi: ExtensionAPI) {
 	/** A choice being set up: kept only once setup succeeds; `previous` comes back otherwise. */
 	let pending: { choice: ProviderChoice; previous: ProviderChoice | undefined } | undefined;
 	let unloadTimer: ReturnType<typeof setTimeout> | undefined;
+	/** What this machine can capture; until the first probe, assume it can (no flicker). */
+	let mic: Microphone = { ok: true };
+	let micTimer: ReturnType<typeof setInterval> | undefined;
+	const MIC_RECHECK_MS = 30_000;
+	const recheckMicrophone = async () => {
+		const before = JSON.stringify(mic);
+		mic = await probeMicrophone();
+		if (JSON.stringify(mic) !== before) {
+			log.write(mic.ok ? `microphone available${mic.name ? `: ${mic.name}` : ""}` : `microphone unavailable: ${mic.reason}`);
+			composer.render();
+		}
+	};
+	/**
+	 * The rail only where dictation can work: hidden at rest when there is no usable
+	 * microphone (a server, a closed laptop), never in the middle of a take or a setup step.
+	 */
+	const railHidden = () => {
+		if (settings.rail === "never") return true;
+		if (settings.rail === "always" || mic.ok) return false;
+		const sk = setup.phase.kind;
+		const busy = controller.phase.kind !== "idle" || sk === "downloading" || sk === "preparing" || sk === "done" || sk === "error";
+		return !busy;
+	};
 
 	/** A local model (0.5–5 GB) stays loaded for quick takes, and is released after a quiet while. */
 	const UNLOAD_AFTER_MS = 10 * 60_000;
@@ -202,7 +225,7 @@ export default function yap(pi: ExtensionAPI) {
 	const controller = new Controller({
 		now: () => performance.now(),
 		async openCapture(onAudio, onFailure) {
-			return openCapture({ onAudio, onFailure: (e: CaptureError) => onFailure({ message: e.message, fatal: e.fatal }) });
+			return openCapture({ onAudio, onFailure: (e: CaptureError) => onFailure({ message: e.message, fatal: e.fatal }) }, mic.ok ? mic.device : undefined);
 		},
 		createFilter: (onSpeech) =>
 			vad.createFilter(onSpeech, !!current()?.streaming && settings.partials === "auto", (e) => log.write(`voice activity detection unavailable, keeping all audio: ${message(e)}`)),
@@ -258,6 +281,7 @@ export default function yap(pi: ExtensionAPI) {
 
 	/** Start / stop from the keyboard. In an error it retries (or, without audio to retry, starts over). */
 	function toggle(): void {
+		if (railHidden()) return void explainHidden();
 		const sk = setup.phase.kind;
 		if (sk === "error") return setup.retry();
 		if (sk === "downloading" || sk === "preparing") return void ctx?.ui.notify("Setup is still running: ✖ on the border cancels it", "info");
@@ -272,7 +296,7 @@ export default function yap(pi: ExtensionAPI) {
 	}
 
 	composer.host = {
-		view: () => setup.view() ?? controller.view(),
+		view: () => (railHidden() ? undefined : (setup.view() ?? controller.view())),
 		provisional: () => controller.provisional(),
 		// Per call: ctx.ui.theme is one object whose colors change with the theme.
 		painter: () => painterFor(ctx!.ui.theme),
@@ -297,10 +321,17 @@ export default function yap(pi: ExtensionAPI) {
 		edited: () => controller.edited(),
 	};
 
+	function explainHidden(): void {
+		const why = settings.rail === "never" ? 'the rail is off ("rail": "never" in settings)' : !mic.ok ? mic.reason : "";
+		ctx?.ui.notify(`pi-yap: dictation is unavailable here: ${why}`, "info");
+	}
+
 	/** Starts a take; without a usable provider, setup comes first (never a recording). */
 	async function begin(): Promise<void> {
 		const c = ctx;
 		if (!c) return;
+		await recheckMicrophone();
+		if (railHidden()) return explainHidden();
 		await current()?.refresh();
 		setup.refresh();
 		if (!setup.ready) {
@@ -331,11 +362,21 @@ export default function yap(pi: ExtensionAPI) {
 			await current()?.refresh();
 			setup.refresh();
 		});
+		// Microphone: now, then every 30 s while nothing is happening (a lid opens, a headset arrives).
+		run("microphone", recheckMicrophone);
+		if (micTimer) clearInterval(micTimer);
+		micTimer = setInterval(() => {
+			if (controller.active) return;
+			void recheckMicrophone().catch(() => {});
+		}, MIC_RECHECK_MS);
+		micTimer.unref?.();
 	});
 
 	pi.on("session_shutdown", () => {
 		if (unloadTimer) clearTimeout(unloadTimer);
 		unloadTimer = undefined;
+		if (micTimer) clearInterval(micTimer);
+		micTimer = undefined;
 		controller.dispose();
 		setup.dispose();
 		composer.host = undefined;
@@ -380,6 +421,10 @@ export default function yap(pi: ExtensionAPI) {
 			if (c.mode !== "tui") return; // the microphone and the rail need pi's interactive UI
 			ctx = c;
 			const sub = args.trim();
+			if (sub !== "status" && sub !== "cancel") {
+				await recheckMicrophone();
+				if (railHidden() && !controller.active) return explainHidden();
+			}
 			switch (sub) {
 				case "":
 					return toggle();
@@ -421,7 +466,7 @@ export default function yap(pi: ExtensionAPI) {
 			`provider: ${p ? `${p.name}${p.remote ? " (audio leaves this machine)" : p instanceof RemoteProvider ? " (local server)" : " (this machine)"}${p.streaming ? " · streaming" : ""}` : "not configured"}`,
 			...(where ? [where] : []),
 			`setup: ${sp.kind === "required" ? `required (${sp.missing})` : sp.kind}${setup.lastError ? ` · last setup error: ${setup.lastError}` : ""}`,
-			`microphone: ${await microphonePermission()} (on this machine)`,
+			`microphone: ${mic.ok ? `available${mic.name ? ` (${mic.name})` : ""}` : `unavailable: ${mic.reason}`} · permission ${await microphonePermission()} · rail: ${settings.rail}${railHidden() ? " (hidden)" : ""}`,
 			`live text: ${settings.partials} · style: ${settings.style} · language: ${settings.language} · shortcut: ${settings.shortcut || "none"}`,
 			`dictation: ${controller.phase.kind}${controller.lastError ? ` · last error: ${controller.lastError}` : ""}`,
 			`log: ${displayPath(log.path)}`,

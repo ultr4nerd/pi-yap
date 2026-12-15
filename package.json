@@ -1,6 +1,6 @@
 {
   "name": "@ultr4nerd/pi-yap",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Less typing. More yapping. Minimalist, provider-agnostic voice input for Pi.",
   "keywords": [
     "pi-package",
