@@ -1,2 +1,4 @@
 node_modules
 test/fixtures/*.f32
+*.tgz
+.DS_Store

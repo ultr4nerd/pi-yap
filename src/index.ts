@@ -10,39 +10,38 @@
  *
  *   ○ setup                no provider yet: open settings
  *   ↓ ▮▮▮▯▯ 76% │ ✖        downloading · cancel
- *   ↓ ▯▮▮▯▯ │ ✖            preparing (verify, load) · cancel
+ *   ↓ ▯▮▮▯▯ │ ✖            preparing (verify, load, check the key) · cancel
  *   ✓ ▮▮▮▮▮ 100% │ ○       setup completed · start
  *   ▯▯▮▯▯ ! │ retry setup   setup error
- *
- * The local provider captures and transcribes on the machine running pi (transcribe.cpp).
  */
-import { CustomEditor, type ExtensionAPI, type ExtensionContext, getAgentDir, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ExtensionAPI, type ExtensionContext, getAgentDir, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import type { AutocompleteItem } from "@earendil-works/pi-tui";
-import { type CaptureError, microphonePermission, openCapture } from "./capture.ts";
+import { type CaptureError, microphonePermission, openCapture, PERMISSION_HINT } from "./capture.ts";
 import { painterFor } from "./colors.ts";
 import { Composer } from "./composer.ts";
 import { Controller } from "./controller.ts";
-import { CURATED_MODELS } from "@handy-computer/models";
+import { Engine, transcribeLib } from "./engine.ts";
+import { Log } from "./log.ts";
 import {
 	deleteModel,
 	displayPath,
 	downloadModel,
-	entryFor,
 	findModel,
 	formatSize,
 	hubCacheDir,
 	isInstalled,
-	migrateModels,
 	type ModelEntry,
 	modelPath,
 	modelsFor,
 	partialBytes,
 	processesUsing,
 } from "./models.ts";
-import { createTake, Engine, transcribeAll, transcribeLib } from "./provider.ts";
-import type { Action, Painter } from "./rail.ts";
-import { readGlobalSettings, readState, resolveSettings, settingsBlock, writeState, type YapSettings } from "./settings.ts";
+import { LocalProvider, PRESETS, type Provider, RemoteProvider } from "./providers.ts";
+import type { Action } from "./rail.ts";
+import { type ProviderChoice, readGlobalSettings, readState, resolveSettings, SETTINGS_KEY, writeState, type YapSettings } from "./settings.ts";
 import { Setup, type SetupTarget } from "./setup.ts";
+import { createTake, transcribeAll } from "./take.ts";
+import { Vad } from "./vad.ts";
 
 type EditorFactory = NonNullable<ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>;
 
@@ -58,10 +57,11 @@ const registry: Registry = ((globalThis as Record<symbol, Registry>)[REGISTRY] ?
 const INNER = Symbol.for("pi-yap.inner-factory");
 type Wrapped = EditorFactory & { [INNER]?: EditorFactory | undefined };
 
-function wrapFactory(factory: EditorFactory | undefined): EditorFactory {
+export function wrapFactory(factory: EditorFactory | undefined): EditorFactory {
 	const inner = factory && INNER in factory ? (factory as Wrapped)[INNER] : factory;
 	const wrapped: Wrapped = ((tui, theme, keybindings) => {
-		const editor = inner ? inner(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings);
+		// pi's own composer embeds the working indicator in its border; keep that when standing in for it.
+		const editor = inner ? inner(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
 		registry.composer?.attach(editor, tui, keybindings as KeybindingsManager);
 		return editor;
 	}) as Wrapped;
@@ -70,7 +70,7 @@ function wrapFactory(factory: EditorFactory | undefined): EditorFactory {
 }
 
 /** Every editor any extension installs gets the rail; the composer itself is never replaced. */
-function installComposer(ui: ExtensionContext["ui"]): void {
+export function installComposer(ui: ExtensionContext["ui"]): void {
 	if (!registry.uiPatched.has(ui)) {
 		registry.uiPatched.add(ui);
 		const set = ui.setEditorComponent.bind(ui);
@@ -79,57 +79,84 @@ function installComposer(ui: ExtensionContext["ui"]): void {
 	ui.setEditorComponent(ui.getEditorComponent());
 }
 
-const targetFor = (entry: ModelEntry): SetupTarget => ({ id: entry.id, name: entry.name, needsDownload: true });
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export default function yap(pi: ExtensionAPI) {
 	const agentDir = getAgentDir();
-	let migrated = false;
+	const log = new Log(agentDir);
 	let settings: YapSettings = resolveSettings(readGlobalSettings(agentDir), readState(agentDir));
 	let ctx: ExtensionContext | undefined;
-	let engine: Engine | undefined;
-	let painterCache: { theme: Theme; painter: Painter } | undefined;
-	const log: string[] = [];
-	const addLog = (m: string) => {
-		log.push(`${new Date().toLocaleTimeString()} ${m}`);
-		if (log.length > 20) log.shift();
-	};
 	const composer = new Composer();
+	const vad = new Vad();
+	let engine: Engine | undefined;
+	let provider: Provider | undefined;
+	let providerFor: string | undefined;
 
-	const model = (): ModelEntry | undefined => (settings.model ? findModel(settings.model) : undefined);
 	const engineFor = (entry: ModelEntry): Engine => {
-		const path = modelPath(agentDir, entry);
+		const path = modelPath(entry);
 		if (engine?.path !== path) {
 			engine?.dispose();
 			engine = new Engine(path);
+			engine.onFallback = (reason) => log.write(`model: ${reason}`);
 		}
 		return engine;
 	};
-	const takeOptions = () => ({ language: settings.language, style: settings.style, partials: settings.partials === "auto" });
+
+	const lookupKey = async (piProvider: string) => ctx?.modelRegistry.getApiKeyForProvider(piProvider);
+
+	function buildProvider(choice: ProviderChoice): Provider | undefined {
+		if (choice.provider === "local") {
+			const entry = findModel(choice.model);
+			return entry ? new LocalProvider(entry, () => engineFor(entry), () => isInstalled(entry)) : undefined;
+		}
+		if (choice.provider === "custom") {
+			const host = (() => {
+				try {
+					return new URL(choice.baseUrl!).host;
+				} catch {
+					return choice.baseUrl!;
+				}
+			})();
+			return new RemoteProvider({ kind: "custom", label: host, baseUrl: choice.baseUrl!, model: choice.model, apiKeyEnv: choice.apiKeyEnv, keyRequired: !!choice.apiKeyEnv }, lookupKey);
+		}
+		const preset = PRESETS.find((p) => p.kind === choice.provider)!;
+		return new RemoteProvider(
+			{ kind: preset.kind, label: preset.label, baseUrl: preset.baseUrl, model: choice.model, apiKeyEnv: choice.apiKeyEnv ?? preset.env, piProvider: preset.piProvider, keyPattern: preset.keyPattern, keyRequired: true },
+			lookupKey,
+		);
+	}
+
+	/** The provider for the current choice (rebuilt when the choice changes). */
+	function current(): Provider | undefined {
+		const id = settings.choice ? JSON.stringify(settings.choice) : undefined;
+		if (id !== providerFor) {
+			provider?.dispose();
+			provider = settings.choice ? buildProvider(settings.choice) : undefined;
+			providerFor = id;
+		}
+		return provider;
+	}
+
+	const decodeOptions = () => ({ language: settings.language, languages: settings.languages, style: settings.style });
 
 	const setup = new Setup({
 		now: () => performance.now(),
 		missing() {
-			const entry = model();
-			if (!entry) return "unconfigured";
-			if (!isInstalled(agentDir, entry)) return "not-downloaded";
-			return undefined; // a downloaded model loads on the first take: start in idle
+			const p = current();
+			return p ? p.missing() : "unconfigured";
 		},
 		async download(target, onProgress, onVerify, signal) {
 			const entry = findModel(target.id);
 			if (!entry) throw new Error(`unknown model ${target.id}`);
-			await downloadModel(agentDir, entry, onProgress, signal, onVerify);
+			await downloadModel(entry, onProgress, signal, onVerify);
 		},
-		async prepare(target, signal) {
-			const entry = findModel(target.id);
-			if (!entry) throw new Error(`unknown model ${target.id}`);
-			// Loading runs on a worker and cannot be interrupted; cancelling stops waiting for it.
-			await Promise.race([
-				engineFor(entry).load(),
-				new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
-			]);
+		async prepare(_target, signal) {
+			const p = current();
+			if (!p) throw new Error("no provider configured");
+			await p.prepare(signal);
 		},
 		changed: () => composer.render(),
-		log: addLog,
+		log: (m) => log.write(m),
 	});
 
 	const controller = new Controller({
@@ -137,31 +164,42 @@ export default function yap(pi: ExtensionAPI) {
 		async openCapture(onAudio, onFailure) {
 			return openCapture({ onAudio, onFailure: (e: CaptureError) => onFailure({ message: e.message, fatal: e.fatal }) });
 		},
+		createFilter: (onSpeech) => vad.createFilter(onSpeech, !!current()?.streaming && settings.partials === "auto"),
 		async createTake(onPartial) {
-			const entry = model();
-			if (!entry) throw new Error("no model configured");
-			return createTake(engineFor(entry), { ...takeOptions(), onPartial });
+			const p = current();
+			if (!p) throw new Error("no provider configured");
+			return createTake(p, { ...decodeOptions(), partials: settings.partials === "auto", onPartial });
 		},
 		transcribe(audio, signal) {
-			const entry = model();
-			if (!entry) return Promise.reject(new Error("no model configured"));
-			return transcribeAll(engineFor(entry), audio, takeOptions(), signal);
+			const p = current();
+			if (!p) return Promise.reject(new Error("no provider configured"));
+			return transcribeAll(p, vad, audio, decodeOptions(), signal);
 		},
 		commit: (text) => composer.commit(text),
 		revert: (after) => composer.revert(after),
 		composerText: () => composer.text(),
 		changed: () => composer.render(),
-		log: addLog,
+		log: (m) => log.write(m),
 	});
+
+	/** Every action is fire-and-forget from the UI; failures are reported, never thrown into pi. */
+	const run = (what: string, work: () => Promise<unknown> | unknown) => {
+		Promise.resolve()
+			.then(work)
+			.catch((e) => {
+				log.write(`${what}: ${message(e)}`);
+				ctx?.ui.notify(`pi-yap: ${what} failed: ${message(e)}`, "error");
+			});
+	};
 
 	function act(action: Action): void {
 		const inSetup = setup.view() !== undefined;
 		switch (action) {
 			case "setup":
-				return void openSettings();
+				return run("settings", openSettings);
 			case "start":
 				setup.finish(); // "setup completed" hands over to dictation
-				return void begin();
+				return run("start", begin);
 			case "cancel":
 				return inSetup ? setup.cancel() : controller.act("cancel");
 			case "retry":
@@ -171,18 +209,37 @@ export default function yap(pi: ExtensionAPI) {
 		}
 	}
 
+	/** Start / stop from the keyboard. In an error it retries (or, without audio to retry, starts over). */
+	function toggle(): void {
+		const p = controller.phase;
+		if (p.kind === "idle" || p.kind === "completed") return run("start", begin);
+		if (p.kind === "recording") return controller.act("stop");
+		if (p.kind === "error") {
+			if (p.audio) return controller.act("retry");
+			controller.act("undo");
+			return run("start", begin);
+		}
+	}
+
 	composer.host = {
 		view: () => setup.view() ?? controller.view(),
 		provisional: () => controller.provisional(),
-		painter: () => {
-			const theme = ctx!.ui.theme;
-			if (painterCache?.theme !== theme) painterCache = { theme, painter: painterFor(theme) };
-			return painterCache.painter;
-		},
+		// Per call: ctx.ui.theme is one object whose colors change with the theme.
+		painter: () => painterFor(ctx!.ui.theme),
 		act,
-		active: () => controller.active,
 		holdsSubmit: () => controller.holdsSubmit,
-		agentIdle: () => ctx?.isIdle() ?? true,
+		escape() {
+			if (!(ctx?.isIdle() ?? true)) return false; // a running agent keeps Esc
+			if (controller.active) {
+				controller.act("cancel");
+				return true;
+			}
+			if (controller.phase.kind === "error") {
+				controller.act("undo");
+				return true;
+			}
+			return false;
+		},
 		edited: () => controller.edited(),
 	};
 
@@ -190,13 +247,14 @@ export default function yap(pi: ExtensionAPI) {
 	async function begin(): Promise<void> {
 		const c = ctx;
 		if (!c) return;
+		await current()?.refresh();
 		setup.refresh();
 		if (!setup.ready) {
 			if (setup.view()?.kind === "setup") await openSettings();
 			return;
 		}
 		if ((await microphonePermission()) === "denied") {
-			c.ui.notify("Microphone access is denied for this terminal: System Settings › Privacy & Security › Microphone", "warning");
+			c.ui.notify(`Microphone access is denied: ${PERMISSION_HINT}`, "warning");
 			return;
 		}
 		await controller.start();
@@ -205,22 +263,17 @@ export default function yap(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, c) => {
 		if (c.mode !== "tui") return;
 		ctx = c;
-		settings = resolveSettings(settingsBlock(pi.getSettings()), readState(agentDir));
+		settings = resolveSettings((pi.getSettings() as Record<string, unknown>)[SETTINGS_KEY], readState(agentDir));
 		setup.refresh();
 		registry.composer = composer;
-		if (!migrated) {
-			migrated = true;
-			// Earlier versions kept models in ~/.pi/agent; move them into the shared
-			// Hugging Face cache (sha256-checked, in the background; they load from either place).
-			void migrateModels(agentDir, CURATED_MODELS.map(entryFor)).then(
-				(moved) => moved.length && addLog(`moved to the Hugging Face cache: ${moved.join(", ")}`),
-				() => {},
-			);
-		}
-		// After every session_start handler: other extensions install their editors first.
-		setTimeout(() => {
-			if (ctx === c) installComposer(c.ui);
-		}, 0);
+		// Synchronously: pi loads the prompt history into the active editor right after
+		// session_start. Editors other extensions install later are wrapped by the patch.
+		installComposer(c.ui);
+		// Credentials are looked up asynchronously; the rail settles once they are known.
+		run("credentials", async () => {
+			await current()?.refresh();
+			setup.refresh();
+		});
 	});
 
 	pi.on("session_shutdown", () => {
@@ -228,22 +281,23 @@ export default function yap(pi: ExtensionAPI) {
 		setup.dispose();
 		composer.host = undefined;
 		if (registry.composer === composer) registry.composer = undefined;
+		provider?.dispose();
+		provider = undefined;
+		providerFor = undefined;
 		engine?.dispose();
 		engine = undefined;
+		void vad.dispose();
 		ctx = undefined;
 	});
 
 	if (settings.shortcut) {
 		pi.registerShortcut(settings.shortcut as Parameters<ExtensionAPI["registerShortcut"]>[0], {
 			description: "Yap: start, or stop and keep",
-			handler: async () => toggle(),
+			handler: async (c) => {
+				if (c.mode !== "tui") return;
+				toggle();
+			},
 		});
-	}
-
-	async function toggle(): Promise<void> {
-		const k = controller.phase.kind;
-		if (k === "idle" || k === "completed") await begin();
-		else controller.toggle();
 	}
 
 	const SUBCOMMANDS: Record<string, string> = {
@@ -264,6 +318,7 @@ export default function yap(pi: ExtensionAPI) {
 			return items.length ? items : null;
 		},
 		handler: async (args, c) => {
+			if (c.mode !== "tui") return; // the microphone and the rail need pi's interactive UI
 			ctx = c;
 			const sub = args.trim();
 			switch (sub) {
@@ -285,32 +340,40 @@ export default function yap(pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("yap-settings", {
-		description: "Voice input: choose the transcription model",
+		description: "Voice input: choose the transcription provider and model",
 		handler: async (_args, c) => {
+			if (c.mode !== "tui") return;
 			ctx = c;
 			await openSettings();
 		},
 	});
 
 	async function status(c: ExtensionContext): Promise<void> {
-		const entry = model();
+		const p = current();
+		await p?.refresh();
 		const sp = setup.phase;
+		const where =
+			p instanceof LocalProvider
+				? `model file: ${isInstalled(p.entry) ? displayPath(modelPath(p.entry)) : `not downloaded (${displayPath(hubCacheDir())})`}`
+				: p instanceof RemoteProvider
+					? `endpoint: ${p.config.baseUrl} · key: ${p.keySource} · audio is sent there`
+					: "";
 		const lines = [
-			`provider: local (transcribe.cpp) · model: ${entry ? `${entry.name} (${formatSize(entry.size)}, ${entry.streaming ? "streaming" : "batch"}${isInstalled(agentDir, entry) ? "" : ", not downloaded"})` : "not configured"}`,
-			`models: ${entry && isInstalled(agentDir, entry) ? displayPath(modelPath(agentDir, entry)) : displayPath(hubCacheDir())}`,
+			`provider: ${p ? `${p.name}${p.remote ? " (cloud)" : " (this machine)"}${p.streaming ? " · streaming" : ""}` : "not configured"}`,
+			...(where ? [where] : []),
 			`setup: ${sp.kind === "required" ? `required (${sp.missing})` : sp.kind}${setup.lastError ? ` · last setup error: ${setup.lastError}` : ""}`,
 			`microphone: ${await microphonePermission()} (on this machine)`,
 			`live text: ${settings.partials} · style: ${settings.style} · language: ${settings.language} · shortcut: ${settings.shortcut || "none"}`,
 			`dictation: ${controller.phase.kind}${controller.lastError ? ` · last error: ${controller.lastError}` : ""}`,
-			...log.slice(-5).map((l) => `  ${l}`),
+			`log: ${displayPath(log.path)}`,
+			...log.recent.slice(-5).map((l) => `  ${l}`),
 		];
 		c.ui.notify(lines.join("\n"), controller.lastError || setup.lastError ? "warning" : "info");
 	}
 
-	/**
-	 * Settings: pick a model. Downloading and deleting are explicit, confirmed decisions;
-	 * models live in the shared Hugging Face cache.
-	 */
+	// ── settings ─────────────────────────────────────────────────────────────
+
+	/** Provider first, then its model. Downloading, sending audio out and deleting are explicit choices. */
 	async function openSettings(): Promise<void> {
 		const c = ctx;
 		if (!c) return;
@@ -318,42 +381,101 @@ export default function yap(pi: ExtensionAPI) {
 			c.ui.notify("Finish or cancel the current take first", "info");
 			return;
 		}
+		const sp = setup.phase;
+		const problem = sp.kind === "error" ? `Setup failed: ${sp.cause}. ` : "";
+		const keyNote = async (kind: "openai" | "groq") => {
+			const preset = PRESETS.find((p) => p.kind === kind)!;
+			const probe = new RemoteProvider({ kind, label: preset.label, baseUrl: preset.baseUrl, model: preset.models[0]!, apiKeyEnv: preset.env, piProvider: preset.piProvider, keyPattern: preset.keyPattern, keyRequired: true }, lookupKey);
+			await probe.refresh();
+			if (!probe.missing()) return `key: ${probe.keySource}`;
+			return probe.piLoginOnly ? `needs $${preset.env} (pi's ${preset.piProvider} login is a subscription, not an API key)` : `needs $${preset.env} or a ${preset.piProvider} API key in pi`;
+		};
+		const mark = (k: string) => (settings.choice?.provider === k ? "● " : "  ");
+		const options = [
+			{ kind: "local" as const, label: `${mark("local")}On this machine · transcribe.cpp · private, works offline` },
+			{ kind: "openai" as const, label: `${mark("openai")}OpenAI · cloud · ${await keyNote("openai")}` },
+			{ kind: "groq" as const, label: `${mark("groq")}Groq · cloud · ${await keyNote("groq")}` },
+			{ kind: "custom" as const, label: `${mark("custom")}OpenAI-compatible server · whisper.cpp server, speaches, LocalAI…` },
+		];
+		const picked = await c.ui.select(`${problem}pi-yap · where to transcribe`, options.map((o) => o.label));
+		if (!picked) return;
+		const kind = options.find((o) => o.label === picked)!.kind;
+		if (kind === "local") return chooseLocalModel(c);
+		if (kind === "custom") return chooseCustomServer(c);
+		return chooseRemoteModel(c, kind);
+	}
+
+	async function choose(choice: ProviderChoice, target: SetupTarget, downloaded: boolean): Promise<void> {
+		settings = { ...settings, choice };
+		writeState(agentDir, choice);
+		log.write(`provider: ${choice.provider} · ${choice.model}`);
+		setup.install(target, downloaded);
+	}
+
+	async function chooseLocalModel(c: ExtensionContext): Promise<void> {
 		const { version } = await transcribeLib();
 		const list = modelsFor(settings.languages, version().version);
 		const role = (r: string[]) => (r.includes("best") ? " · recommended" : r.includes("fast") ? " · fast" : r.includes("accurate") ? " · accurate" : "");
+		const active = settings.choice?.provider === "local" ? settings.choice.model : undefined;
 		const labels = list.map(({ entry, roles }) => {
-			const mark = entry.id === settings.model ? "● " : "  ";
 			const langs = entry.languages.length > 3 ? `${entry.languages.length} languages` : entry.languages.join(", ");
 			const partial = partialBytes(entry);
-			const disk = isInstalled(agentDir, entry) ? " · downloaded" : partial ? ` · paused ${Math.floor((partial / entry.size) * 100)}%` : "";
-			return `${mark}${entry.name} · ${formatSize(entry.size)} · ${langs}${entry.streaming ? " · live" : ""}${role(roles)}${disk}`;
+			const disk = isInstalled(entry) ? " · downloaded" : partial ? ` · paused ${Math.floor((partial / entry.size) * 100)}%` : "";
+			return `${entry.id === active ? "● " : "  "}${entry.name} · ${formatSize(entry.size)} · ${langs}${entry.streaming ? " · live" : ""}${role(roles)}${disk}`;
 		});
-		const used = list.reduce((n, { entry }) => n + (isInstalled(agentDir, entry) ? entry.size : 0), 0);
-		const sp = setup.phase;
-		const problem = sp.kind === "error" ? `Setup failed: ${sp.cause}. ` : "";
+		const used = list.reduce((n, { entry }) => n + (isInstalled(entry) ? entry.size : 0), 0);
 		const where = used ? ` · ${formatSize(used)} in ${displayPath(hubCacheDir())}` : "";
-		const picked = await c.ui.select(`${problem}pi-yap · transcription model for ${settings.languages.join(" + ")}${where}`, labels);
+		const picked = await c.ui.select(`pi-yap · model for ${settings.languages.join(" + ")}${where}`, labels);
 		if (!picked) return;
 		const entry = list[labels.indexOf(picked)]!.entry;
-		const downloaded = isInstalled(agentDir, entry);
-
+		const downloaded = isInstalled(entry);
 		if (downloaded) {
-			const active = entry.id === settings.model;
-			const use = active ? "Keep using it" : "Use it";
+			const use = entry.id === active ? "Keep using it" : "Use it";
 			const remove = `Delete · frees ${formatSize(entry.size)}`;
 			const choice = await c.ui.select(entry.name, [use, remove]);
 			if (!choice) return;
-			if (choice === remove) return void (await removeModel(c, entry));
-			if (active && setup.ready) return;
+			if (choice === remove) return removeModel(c, entry);
+			if (entry.id === active && setup.ready) return;
 		} else {
 			const resume = partialBytes(entry);
 			const what = resume ? `resumes at ${Math.floor((resume / entry.size) * 100)}%` : `${formatSize(entry.size)} from huggingface.co`;
 			const ok = await c.ui.confirm("Download model", `${entry.name} · ${what}, verified with sha256, kept in ${displayPath(hubCacheDir())}, the Hugging Face cache other programs can share.`);
 			if (!ok) return;
 		}
-		settings = { ...settings, model: entry.id };
-		writeState(agentDir, { model: entry.id });
-		setup.install(targetFor(entry), downloaded);
+		await choose({ provider: "local", model: entry.id }, { id: entry.id, name: entry.name, needsDownload: true }, downloaded);
+	}
+
+	async function chooseRemoteModel(c: ExtensionContext, kind: "openai" | "groq"): Promise<void> {
+		const preset = PRESETS.find((p) => p.kind === kind)!;
+		const other = "Other model…";
+		const active = settings.choice?.provider === kind ? settings.choice.model : undefined;
+		const labels = [...preset.models.map((m) => `${m === active ? "● " : "  "}${m}`), `  ${other}`];
+		const picked = await c.ui.select(`pi-yap · ${preset.label} model`, labels);
+		if (!picked) return;
+		let model = picked.trim().replace(/^● /, "");
+		if (model === other) {
+			model = (await c.ui.input(`${preset.label} transcription model`, preset.models[0]))?.trim() ?? "";
+			if (!model) return;
+		}
+		const ok = await c.ui.confirm(`Use ${preset.label}`, `Your speech will be sent to ${preset.label} (${preset.baseUrl}) to be transcribed. The API key comes from $${preset.env} or a ${preset.piProvider} API key in pi (a subscription login cannot transcribe); pi-yap never stores it.`);
+		if (!ok) return;
+		await choose({ provider: kind, model }, { id: `${kind}:${model}`, name: `${preset.label} · ${model}`, needsDownload: false }, true);
+	}
+
+	async function chooseCustomServer(c: ExtensionContext): Promise<void> {
+		const prev = settings.choice?.provider === "custom" ? settings.choice : undefined;
+		const baseUrl = (await c.ui.input("Server URL (OpenAI-compatible, with /v1)", prev?.baseUrl ?? "http://localhost:8080/v1"))?.trim();
+		if (!baseUrl) return;
+		try {
+			new URL(baseUrl);
+		} catch {
+			c.ui.notify(`Not a URL: ${baseUrl}`, "warning");
+			return;
+		}
+		const model = (await c.ui.input("Model name the server expects", prev?.model ?? "whisper-1"))?.trim();
+		if (!model) return;
+		const apiKeyEnv = (await c.ui.input("Environment variable with its API key (empty: none)", prev?.apiKeyEnv ?? ""))?.trim();
+		await choose({ provider: "custom", model, baseUrl, ...(apiKeyEnv ? { apiKeyEnv } : {}) }, { id: `custom:${model}`, name: `${baseUrl} · ${model}`, needsDownload: false }, true);
 	}
 
 	async function removeModel(c: ExtensionContext, entry: ModelEntry): Promise<void> {
@@ -362,23 +484,19 @@ export default function yap(pi: ExtensionAPI) {
 			c.ui.notify("Wait for the current setup step to finish, or cancel it", "info");
 			return;
 		}
-		const users = await processesUsing(agentDir, entry);
+		const users = await processesUsing(entry);
 		const inUse = users.length ? ` In use right now by: ${users.join(", ")}.` : "";
 		const ok = await c.ui.confirm(
 			`Delete ${entry.name}?`,
 			`Frees ${formatSize(entry.size)} in ${displayPath(hubCacheDir())}. Other programs that use the Hugging Face cache would have to download it again.${inUse}`,
 		);
 		if (!ok) return;
-		if (engine?.path === modelPath(agentDir, entry)) {
+		if (engine?.path === modelPath(entry)) {
 			engine.dispose();
 			engine = undefined;
 		}
-		try {
-			deleteModel(agentDir, entry);
-		} catch (e) {
-			c.ui.notify(`Could not delete ${entry.name}: ${e instanceof Error ? e.message : String(e)}`, "error");
-			return;
-		}
+		deleteModel(entry);
+		log.write(`deleted ${entry.id}`);
 		// The choice stays; without its file the rail goes back to ○ setup.
 		setup.refresh();
 		c.ui.notify(`Deleted ${entry.name} · ${formatSize(entry.size)} freed`, "info");

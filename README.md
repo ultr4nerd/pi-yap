@@ -2,56 +2,68 @@
 
 **Less typing. More yapping.**
 
-Minimalist, provider-agnostic voice input for [pi](https://pi.dev), living in the right end of the composer's top border.
+Minimalist, provider-agnostic voice input for [pi](https://pi.dev). It lives in the right end of the composer's top border: one `○` when idle, a live signal while you talk, and your words land in the composer as text you can edit before sending.
+
+![pi-yap: the composer's top border in every state](https://raw.githubusercontent.com/ultr4nerd/pi-yap/main/docs/screenshot.png)
 
 ```
 Idle        ───────────────────────────────── ○ ─
 Listening   ───────────────── ▯▯▯▯▯ 00:02 │ ■ ✖ ─
 Recording   ───────────────── ▮▮▮▯▮ 00:12 │ ■ ✖ ─
-Processing  ───────────────────── ▯▮▮▯▯  1.2s │ ✖ ─
+Processing  ─────────────────── ▯▮▮▯▯  1.2s │ ✖ ─
 Completed   ─────────────── ✓ 12s → 0.8s │ undo ○ ─
 Error       ─────────────────── ▯▯▮▯▯ ! │ retry undo ─
 ```
 
-Before the first dictation, a provider has to be ready. That is preparation, not an error:
+- **Live text**: while you speak, the words appear muted at the cursor. They become real text once, as a single undoable edit, never sent on their own.
+- **Only speech is transcribed**: [Silero VAD](https://github.com/snakers4/silero-vad) drops silence and room noise, so models do not invent words out of pauses.
+- **Long takes finish fast**: speech is cut at real pauses (~30 s chunks) and transcribed while you keep talking.
+- **Safe**: cancel at any moment; late results of a cancelled take are ignored; `undo` reverts exactly the dictation, nothing you typed.
+- **Any provider**: a local model on your machine (private, offline), OpenAI, Groq, or any OpenAI-compatible server.
 
-```
-Setup       ─────────────────────────── ○ setup ─
-Downloading ──────────────── ↓ ▮▮▮▯▯  76% │ ✖ ─
-Preparing   ───────────────────── ↓ ▯▮▮▯▯ │ ✖ ─
-Completed   ─────────────── ✓ ▮▮▮▮▮ 100% │ ○ ─
-Setup error ──────────────── ▯▯▮▯▯ ! │ retry setup ─
-```
-
-- `○` starts, `■` stops and keeps, `✖` cancels, `undo` reverts the last dictation, `retry` transcribes the failed take again.
-- While you speak, the words appear muted at the cursor; they become real text once, as a single undoable edit.
-- Speech is captured and transcribed **on the machine running pi** with [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (Metal on Apple silicon). Nothing leaves it.
+Tested with pi 1.10. Interactive terminal (TUI) only; works at 32 columns and up, mouse or keyboard.
 
 ## Install
 
 ```bash
 pi install npm:pi-yap
+# or from GitHub
+pi install git:github.com/ultr4nerd/pi-yap
 ```
 
-Nothing is downloaded on install. `○ setup` (or `/yap-settings`) opens the model picker; downloading is an explicit, confirmed choice, shown in the rail with real progress and a `✖` to cancel. For Spanish + English the recommendation is Cohere Transcribe 2 Nano (528 MB). Models come from Hugging Face and are verified with sha256. A provider that is already usable starts in idle.
+Then run `/reload` or restart pi. The border shows `○ setup` until a provider is ready:
 
-## Models on disk
+```
+Setup        ─────────────────────────── ○ setup ─
+Downloading  ───────────────── ↓ ▮▮▮▯▯ 76% │ ✖ ─
+Preparing    ───────────────────── ↓ ▯▮▮▯▯ │ ✖ ─
+Ready        ─────────────── ✓ ▮▮▮▮▮ 100% │ ○ ─
+Setup error  ──────────────── ▯▯▮▯▯ ! │ retry setup ─
+```
 
-Models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`), laid out exactly like `huggingface_hub`. A model that any other program using that cache already fetched is used as is, and one pi-yap fetches is available to them too: one copy on disk.
+Nothing is chosen or downloaded on install. `○ setup` (or `/yap-settings`) opens the settings; downloading a model or sending audio to a cloud provider are explicit, confirmed choices.
 
-- A cancelled download resumes where it stopped.
-- `/yap-settings` shows how much the downloaded models take; choosing one offers **Use** or **Delete**. Deleting removes that revision only (the file goes when no other revision points to it), and warns that other programs using the cache would have to download it again, naming any process that has the file open at that moment. Deleting the active model brings back `○ setup`.
-- `/yap status` shows the exact file in use.
+## Use
 
-## Controls
-
-| Where | How |
+| | |
 |---|---|
-| Rail | Click or tap the glyphs (pi's fullscreen mode, the default; each target includes the space next to it) |
-| Keyboard | `ctrl+alt+r` starts, and stops and keeps. `Esc` cancels an open take while the agent is idle (while the agent runs, Esc still interrupts it). The editor's own undo also reverts a dictation in one step. |
-| Commands | `/yap` toggles; `/yap start · stop · cancel · retry · undo · status`; `/yap-settings` chooses the model |
+| **Mouse / touch** | Click the glyphs on the border (pi's fullscreen mode, the default). Each target includes the space next to it; the space between `■` and `✖` belongs to neither. |
+| **Keyboard** | `ctrl+alt+r` starts, and stops and keeps. In an error it retries. `Esc` cancels a take, or discards an error, while the agent is idle (while the agent works, `Esc` still interrupts it). pi's own undo also reverts a dictation in one step. |
+| **Commands** | `/yap` toggles · `/yap start · stop · cancel · retry · undo · status` · `/yap-settings` |
 
-While provisional text is showing, Enter does not send: the words are not in the prompt yet.
+While provisional text is showing, Enter does not send: those words are not in your prompt yet. A take stops by itself after 15 minutes and keeps what was said.
+
+## Providers
+
+| Provider | Where audio goes | Live text | Needs |
+|---|---|---|---|
+| **On this machine** (transcribe.cpp) | nowhere: private, offline | yes | a model download (200 MB – 5 GB) |
+| **OpenAI** | api.openai.com | no | an API key |
+| **Groq** | api.groq.com | no | an API key |
+| **OpenAI-compatible server** (whisper.cpp server, speaches, LocalAI…) | that server | no | its URL; a key if it asks for one |
+
+- **Local models** come from the curated [@handy-computer/models](https://www.npmjs.com/package/@handy-computer/models) catalog, recommended for your languages. Streaming models report text natively; batch models re-transcribe the take so far about every 0.7 s and show the words two passes agree on. Metal on Apple silicon; if the GPU runs out of memory, the CPU takes over.
+- **API keys** are never stored by pi-yap. They come from an API key you added to pi for that provider, or from `$OPENAI_API_KEY` / `$GROQ_API_KEY`. A ChatGPT subscription login in pi is not an API key and cannot transcribe. Setup proves the key works with a tiny transcription. Cloud providers get no preview passes (each would be a paid request); long takes are still sent in chunks while you talk.
 
 ## Settings
 
@@ -60,39 +72,49 @@ While provisional text is showing, Enter does not send: the words are not in the
 ```json
 "yap": {
   "language": "auto",
+  "languages": ["es", "en"],
   "partials": "auto",
   "style": "clean",
-  "shortcut": "ctrl+alt+r",
-  "languages": ["es", "en"]
+  "shortcut": "ctrl+alt+r"
 }
 ```
 
-- `partials`: `auto` shows live text: streaming models report it natively; batch models re-transcribe the take so far about every 0.7 s and show the words two passes agree on as stable. `off` inserts text only when the take is finished.
+- `languages`: drives the model recommendations, and is the fallback for models that cannot detect the language.
+- `partials`: `auto` shows live text where it is real and free; `off` shows text only when the take ends.
 - `style`: `clean` drops fillers where the model supports it.
-- `languages`: drives the recommendations in `/yap-settings`. `model` can pin a model id; otherwise the picker's choice is used.
 - `shortcut`: `""` disables it.
+- `provider`, `model`, `baseUrl`, `apiKeyEnv` can seed the provider choice; once you pick one in `/yap-settings`, that choice wins.
 
-## Behaviour worth knowing
+## Models on disk
 
-- **Remote and phone terminals:** the microphone is the host's. With a laptop lid closed macOS disables the built-in microphone; the take then ends in `▯▯▮▯▯ ! │ undo` and `/yap status` says why.
-- **Errors:** the cause is in `/yap status` (and setup errors also in `/yap-settings`), not in the rail. `retry` exists only when the take's audio is still there.
-- **Undo:** `undo` (or the editor's undo) reverts exactly the inserted dictation. After you edit the text, the rail drops `undo` and the editor's normal undo takes over.
-- **Composer:** pi-yap wraps whatever editor is active (pi's own or another extension's custom editor) instead of replacing it.
+Local models live in the standard **Hugging Face cache** (`$HF_HUB_CACHE`, else `$HF_HOME/hub`, else `~/.cache/huggingface/hub`), laid out like `huggingface_hub` does. A model any other program already fetched there is used as is; one pi-yap fetches is available to them too.
+
+- Downloads are verified with sha256 and resume after a cancel.
+- `/yap-settings` shows how much the downloaded models take; choosing one offers **Use** or **Delete**. Deleting removes that revision only, and warns that other programs using the cache would have to download it again, naming any process that has the file open at that moment.
+
+## Good to know
+
+- **The microphone is the one on the machine running pi.** Through SSH or a remote terminal (including a phone), audio is captured on the host. A laptop with its lid closed has no microphone: the take ends in `▯▯▮▯▯ ! │ undo` and `/yap status` says why.
+- **Errors** are explained in `/yap status` (and setup errors in `/yap-settings`), not in the rail. A log is kept in `~/.pi/agent/pi-yap/pi-yap.log`.
+- **The composer** is not replaced: pi-yap wraps whatever editor is active, pi's own or another extension's.
+- **Prompt history after `/reload`**: pi does not carry the ↑ history into a custom editor after a reload (this happens with any extension that installs one). A fresh start or `pi -c` keeps it.
+- **Platforms**: macOS (Apple silicon and Intel), Linux glibc x64/arm64, Windows x64. Microphone capture and transcription use prebuilt native modules; Linux needs `libasound2` (ALSA). There are no builds for Alpine/musl or Termux.
 
 ## Development
 
 ```bash
 npm install
-npm run check                         # typecheck + tests
-node scripts/preview.ts               # preview/widths.html: every state at 32–100 columns
-node scripts/preview.ts --ansi 40     # the same in the terminal
-PI_YAP_AUDIO_FILE=test/fixtures/es.f32 pi   # feed a 16 kHz f32le file instead of the microphone
+npm run check                          # typecheck + tests
+node scripts/preview.ts                # docs/widths.html: every state at 32–100 columns
+node scripts/preview.ts --ansi 40      # the same in the terminal
+npm run screenshot                     # docs/screenshot.png
+PI_YAP_AUDIO_FILE=speech.f32 pi        # feed a 16 kHz mono f32le file instead of the microphone
 ```
+
+## Credits
+
+Voice activity detection and chunking are ported from [Pi Voice](https://github.com/earendil-works/pi-voice) (MIT), which builds on [Handy](https://github.com/cjpais/handy). Transcription runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp); capture uses [@handy-computer/recorder](https://www.npmjs.com/package/@handy-computer/recorder). The bundled Silero VAD model is MIT (see `models/README.md`).
 
 ## License
 
 MIT
-
-## Upgrading from pi-dictation
-
-pi-yap is the same extension under its final name. Settings under `"dictation"` and the chosen model are picked up. Models downloaded into `~/.pi/agent/pi-dictation/` or `~/.pi/agent/pi-yap/models/` move into the Hugging Face cache on first start (after a sha256 check; a copy that is already there is not kept twice).

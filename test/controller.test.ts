@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Controller, type ControllerDeps } from "../src/controller.ts";
-import type { Partial, Take } from "../src/provider.ts";
+import type { Partial } from "../src/providers.ts";
+import type { Take } from "../src/take.ts";
 
 /** A scriptable world: microphone, model and composer under test control. */
 function world(opts: { finalText?: string; failFinal?: boolean; failCapture?: boolean; failMidTake?: boolean } = {}) {
@@ -20,7 +21,7 @@ function world(opts: { finalText?: string; failFinal?: boolean; failCapture?: bo
 		get partial() {
 			return partial;
 		},
-		finish(_all, signal) {
+		finish(signal: AbortSignal) {
 			return new Promise<string>((resolve, reject) => {
 				pending.push({ resolve, reject, signal });
 				signal.addEventListener("abort", () => reject(signal.reason));
@@ -37,6 +38,26 @@ function world(opts: { finalText?: string; failFinal?: boolean; failCapture?: bo
 			onAudio = a;
 			onFailure = f;
 			return { stop: async () => void captureStopped++ };
+		},
+		// A stand-in VAD: frames with real energy are speech, quiet ones are not.
+		createFilter(onSpeech) {
+			let kept = 0;
+			return {
+				push(frame: Float32Array) {
+					let e = 0;
+					for (const x of frame) e += x * x;
+					if (Math.sqrt(e / frame.length) > 0.01) {
+						kept += frame.length;
+						onSpeech(frame, undefined);
+					}
+				},
+				finish: async () => {},
+				discard() {},
+				get keptSamples() {
+					return kept;
+				},
+				failed: false,
+			};
 		},
 		async createTake(cb) {
 			partialCb = cb;
@@ -326,4 +347,50 @@ test("error keeps the last provisional text until retry or undo", async () => {
 	assert.equal(w.c.provisional(), undefined);
 	assert.equal(w.c.holdsSubmit, false);
 	assert.deepEqual(w.commits, []);
+});
+
+test("a take stops itself at the 15-minute limit and keeps what was said", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+	const w = world();
+	await w.c.start();
+	w.speak();
+	t.mock.timers.tick(15 * 60_000);
+	await new Promise((r) => setImmediate(r));
+	assert.equal(w.c.phase.kind, "processing");
+	w.pending[0]!.resolve("lo dicho");
+	await new Promise((r) => setImmediate(r));
+	await new Promise((r) => setImmediate(r));
+	assert.deepEqual(w.commits, ["lo dicho"]);
+	w.c.dispose();
+});
+
+test("stopping before the microphone opened releases it (no microphone left open)", async () => {
+	let opened = 0;
+	let stopped = 0;
+	let release: () => void = () => {};
+	const c = new Controller({
+		now: () => 0,
+		openCapture: () =>
+			new Promise((resolve) => {
+				release = () => {
+					opened++;
+					resolve({ stop: async () => void stopped++ });
+				};
+			}),
+		createFilter: () => ({ push() {}, finish: async () => {}, discard() {}, keptSamples: 0, failed: false }),
+		createTake: async () => ({ push() {}, partial: undefined, finish: async () => "", cancel() {} }),
+		transcribe: async () => "",
+		commit: () => "",
+		revert: () => true,
+		composerText: () => "",
+		changed() {},
+	});
+	const starting = c.start();
+	await c.stop(); // the device is still opening
+	release();
+	await starting;
+	await new Promise((r) => setImmediate(r));
+	assert.equal(c.phase.kind, "idle");
+	assert.equal(opened, 1);
+	assert.equal(stopped, 1, "the late microphone is closed right away");
 });

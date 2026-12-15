@@ -141,9 +141,9 @@ function progressBar(progress: number, fill: (s: string) => string, p: Painter):
 	return fill(FULL.repeat(done)) + p.dim(EMPTY.repeat(BLOCKS - done));
 }
 
-/** 0–99% while transferring (100% only once complete), in a stable 4-cell slot. */
+/** 0–99% while transferring (100% only once complete), in a stable 3-cell slot. */
 export function formatPercent(progress: number): string {
-	return `${Math.min(99, Math.floor(progress * 100))}%`.padStart(4);
+	return `${Math.min(99, Math.floor(progress * 100))}%`.padStart(3);
 }
 
 const tok = (text: string, action?: Action): Token => ({ text, width: visibleWidth(text), action });

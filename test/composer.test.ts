@@ -25,9 +25,14 @@ function setup(text = "", view: View = { kind: "idle" }) {
 		provisional: () => state.ghost,
 		painter: () => ansi,
 		act: (a) => void acts.push(a),
-		active: () => state.active,
 		holdsSubmit: () => state.holds ?? state.active,
-		agentIdle: () => state.agentIdle,
+		// Mirrors index.ts: Esc only while the agent is idle; cancels a take, discards an error.
+		escape: () => {
+			if (!state.agentIdle) return false;
+			if (state.active) return void acts.push("cancel"), true;
+			if (state.view.kind === "error") return void acts.push("undo"), true;
+			return false;
+		},
 		edited: () => void state.edits++,
 	};
 	composer.host = host;
@@ -170,4 +175,14 @@ test("a failed take keeps its provisional text and still holds Enter", () => {
 	assert.ok(strip(ed.render(80)[1]!).includes("package.json. Y que corras solo el typecheck"));
 	ed.handleInput("\r");
 	assert.equal(submitted(), undefined);
+});
+
+test("Esc in an error discards it (a keyboard way out), only while the agent is idle", () => {
+	const { ed, state, acts } = setup("", { kind: "error", canRetry: true });
+	state.agentIdle = false;
+	ed.handleInput("\x1b");
+	assert.deepEqual(acts, []);
+	state.agentIdle = true;
+	ed.handleInput("\x1b");
+	assert.deepEqual(acts, ["undo"]);
 });

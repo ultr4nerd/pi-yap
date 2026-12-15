@@ -14,11 +14,13 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, copyFileSync } from "node:fs";
+import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { CURATED_MODELS, getModel, modelFile, recommend } from "@handy-computer/models";
+import { pipeline } from "node:stream/promises";
+import { Readable, Transform } from "node:stream";
+import { CURATED_MODELS, getModel, modelFile, modelsForEngine, recommend } from "@handy-computer/models";
 
 export type CatalogModel = (typeof CURATED_MODELS)[number];
 
@@ -28,14 +30,13 @@ export interface ModelEntry {
 	languages: readonly string[];
 	size: number;
 	streaming: boolean;
+	family: string;
 	repository: string;
 	revision: string;
 	url: string;
 	filename: string;
 	sha256: string;
 }
-
-export const DEFAULT_MODEL_ID = "cohere-transcribe-2.0-nano";
 
 export function entryFor(model: CatalogModel): ModelEntry {
 	const file = modelFile(model);
@@ -45,6 +46,7 @@ export function entryFor(model: CatalogModel): ModelEntry {
 		languages: model.languages,
 		size: file.size,
 		streaming: Boolean((model as { capabilities?: { streaming?: boolean } }).capabilities?.streaming ?? (model as { streaming?: unknown }).streaming),
+		family: (model as { family?: string }).family ?? "",
 		repository: model.repository,
 		revision: model.revision,
 		url: `https://huggingface.co/${model.repository}/resolve/${model.revision}/${file.filename}`,
@@ -58,13 +60,14 @@ export function findModel(id: string): ModelEntry | undefined {
 	return model ? entryFor(model) : undefined;
 }
 
-/** Curated models that speak every given language, best picks first. */
+/** Curated models this engine can load that speak every given language, best picks first. */
 export function modelsFor(languages: readonly string[], engineVersion: string): { entry: ModelEntry; roles: string[] }[] {
 	const picks = recommend([...languages], { engineVersion });
 	const byId = new Map<string, string[]>();
 	for (const p of picks) byId.set(p.model.id, [...p.roles]);
 	const speaks = (m: CatalogModel) => languages.every((l) => m.languages.some((x) => x === l || x.startsWith(`${l}-`)));
-	const list = CURATED_MODELS.filter(speaks).map((m) => ({ entry: entryFor(m), roles: byId.get(m.id) ?? [] }));
+	const loadable = modelsForEngine(CURATED_MODELS, engineVersion) as CatalogModel[];
+	const list = loadable.filter(speaks).map((m) => ({ entry: entryFor(m), roles: byId.get(m.id) ?? [] }));
 	const rank = (roles: string[]) => (roles.includes("best") ? 0 : roles.includes("fast") ? 1 : roles.includes("accurate") ? 2 : 3);
 	return list.sort((a, b) => rank(a.roles) - rank(b.roles));
 }
@@ -93,11 +96,6 @@ export function snapshotPath(entry: ModelEntry): string {
 
 const partialPath = (entry: ModelEntry) => `${blobPath(entry)}.incomplete`;
 
-/** Where previous versions of this extension kept models (read, then moved into the cache). */
-function legacyPaths(agentDir: string, entry: ModelEntry): string[] {
-	return [join(agentDir, "pi-yap", "models", entry.filename), join(agentDir, "pi-dictation", "models", entry.filename)];
-}
-
 const sizeIs = (path: string, size: number) => {
 	try {
 		return statSync(path).size === size;
@@ -106,14 +104,13 @@ const sizeIs = (path: string, size: number) => {
 	}
 };
 
-/** The model file to load: the cache snapshot, or a not-yet-migrated legacy copy. */
-export function modelPath(agentDir: string, entry: ModelEntry): string {
-	if (sizeIs(snapshotPath(entry), entry.size)) return snapshotPath(entry);
-	return legacyPaths(agentDir, entry).find((p) => sizeIs(p, entry.size)) ?? snapshotPath(entry);
+/** The model file to load. */
+export function modelPath(entry: ModelEntry): string {
+	return snapshotPath(entry);
 }
 
-export function isInstalled(agentDir: string, entry: ModelEntry): boolean {
-	return sizeIs(modelPath(agentDir, entry), entry.size);
+export function isInstalled(entry: ModelEntry): boolean {
+	return sizeIs(snapshotPath(entry), entry.size);
 }
 
 /** Bytes of a resumable partial download, if any. */
@@ -147,13 +144,52 @@ export async function sha256File(path: string, signal?: AbortSignal): Promise<st
 }
 
 /**
+ * One download per blob at a time, across pi windows and processes: a lock file next to
+ * the blob, holding the owner's pid. A lock left by a process that died is taken over.
+ */
+/** Locks held by this process (the lock file's pid cannot tell two of our own downloads apart). */
+const held = new Set<string>();
+
+function acquireLock(entry: ModelEntry): () => void {
+	const lock = `${blobPath(entry)}.pi-yap.lock`;
+	if (held.has(lock)) throw new Error("this model is already downloading");
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const fd = openSync(lock, "wx");
+			writeSync(fd, String(process.pid));
+			closeSync(fd);
+			held.add(lock);
+			return () => {
+				held.delete(lock);
+				rmSync(lock, { force: true });
+			};
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+			const owner = Number(readFileSync(lock, "utf8").trim());
+			if (owner && owner !== process.pid && isAlive(owner)) throw new Error("this model is already downloading in another pi window");
+			rmSync(lock, { force: true }); // stale
+		}
+	}
+	throw new Error("could not lock the model download");
+}
+
+function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
  * Downloads into the cache: `<blob>.incomplete` (resumed when a previous attempt left
  * one), then size and sha256 are checked and it becomes the blob, linked from the
- * snapshot. A blob another app already fetched is reused without any download.
- * `onVerify` marks the end of measurable progress.
+ * snapshot. A blob another program already fetched is reused without any download.
+ * `onVerify` marks the end of measurable progress. Disk errors reject; they never throw
+ * out of an event (that would take pi down).
  */
 export async function downloadModel(
-	_agentDir: string,
 	entry: ModelEntry,
 	onProgress: (received: number, total: number | undefined) => void,
 	signal?: AbortSignal,
@@ -161,98 +197,67 @@ export async function downloadModel(
 ): Promise<string> {
 	const blob = blobPath(entry);
 	mkdirSync(dirname(blob), { recursive: true });
-	if (sizeIs(blob, entry.size)) {
-		onProgress(entry.size, entry.size);
-		onVerify?.();
-		if ((await sha256File(blob, signal)) === entry.sha256) {
-			linkSnapshot(entry);
-			return snapshotPath(entry);
-		}
-		rmSync(blob, { force: true }); // a broken write by some cache user: fetch again
-	}
-
-	const part = partialPath(entry);
-	let offset = partialBytes(entry);
-	if (offset > entry.size) {
-		rmSync(part, { force: true });
-		offset = 0;
-	}
-	if (offset < entry.size) {
-		const token = process.env.HF_TOKEN?.trim();
-		const headers: Record<string, string> = { ...(offset ? { range: `bytes=${offset}-` } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
-		const res = await fetch(entry.url, { signal, redirect: "follow", headers });
-		if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
-		if (offset && res.status !== 206) offset = 0; // the server ignored the range: start over
-		const out = createWriteStream(part, { flags: offset ? "a" : "w" });
-		let received = offset;
-		// Progress is only real when the size is known: the catalog pins it.
-		const total = entry.size || undefined;
-		try {
-			for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-				received += chunk.length;
-				if (!out.write(chunk)) await new Promise<void>((r) => out.once("drain", () => r()));
-				onProgress(received, total);
-			}
-		} finally {
-			// Keep what arrived: the next attempt resumes from here.
-			await new Promise<void>((r) => out.end(() => r()));
-		}
-		if (received !== entry.size) throw new Error(`download incomplete: ${received} of ${entry.size} bytes`);
-	}
-	onVerify?.();
-	const digest = await sha256File(part, signal);
-	if (digest !== entry.sha256) {
-		rmSync(part, { force: true });
-		throw new Error("download corrupted: sha256 mismatch");
-	}
-	renameSync(part, blob);
-	linkSnapshot(entry);
-	return snapshotPath(entry);
-}
-
-/**
- * Models downloaded by earlier versions (~/.pi/agent/pi-yap/models, pi-dictation/models)
- * move into the cache once their sha256 checks out, so other apps can share them.
- */
-export async function migrateModels(agentDir: string, entries: readonly ModelEntry[]): Promise<string[]> {
-	const moved: string[] = [];
-	for (const entry of entries) {
-		for (const legacy of legacyPaths(agentDir, entry)) {
-			if (!sizeIs(legacy, entry.size)) continue;
-			try {
-				if (!sizeIs(blobPath(entry), entry.size)) {
-					if ((await sha256File(legacy)) !== entry.sha256) continue;
-					mkdirSync(dirname(blobPath(entry)), { recursive: true });
-					renameSync(legacy, blobPath(entry));
-				} else {
-					rmSync(legacy, { force: true }); // already in the cache
-				}
+	const release = acquireLock(entry);
+	try {
+		if (sizeIs(blob, entry.size)) {
+			onProgress(entry.size, entry.size);
+			onVerify?.();
+			if ((await sha256File(blob, signal)) === entry.sha256) {
 				linkSnapshot(entry);
-				moved.push(entry.id);
-			} catch {
-				// Leave it in place; it still loads from there.
+				return snapshotPath(entry);
 			}
+			rmSync(blob, { force: true }); // a broken write by some cache user: fetch again
 		}
-	}
-	for (const dir of [join(agentDir, "pi-yap", "models"), join(agentDir, "pi-dictation", "models")]) removeIfEmpty(dir);
-	return moved;
-}
 
-/** Bytes the model's files take on disk (blob, or a legacy copy). */
-export function diskSize(agentDir: string, entry: ModelEntry): number {
-	return isInstalled(agentDir, entry) ? entry.size : 0;
+		const part = partialPath(entry);
+		let offset = partialBytes(entry);
+		if (offset > entry.size) {
+			rmSync(part, { force: true });
+			offset = 0;
+		}
+		if (offset < entry.size) {
+			const token = process.env.HF_TOKEN?.trim();
+			const headers: Record<string, string> = { ...(offset ? { range: `bytes=${offset}-` } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
+			const res = await fetch(entry.url, { signal, redirect: "follow", headers });
+			if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
+			if (offset && res.status !== 206) offset = 0; // the server ignored the range: start over
+			let received = offset;
+			// Progress is only real when the size is known: the catalog pins it.
+			const total = entry.size || undefined;
+			const count = new Transform({
+				transform(chunk: Buffer, _enc, done) {
+					received += chunk.length;
+					onProgress(received, total);
+					done(null, chunk);
+				},
+			});
+			// pipeline: a write error (disk full, permissions) rejects here. What arrived is kept for resuming.
+			await pipeline(Readable.fromWeb(res.body as never, { signal }), count, createWriteStream(part, { flags: offset ? "a" : "w" }));
+			if (received !== entry.size) throw new Error(`download incomplete: ${received} of ${entry.size} bytes`);
+		}
+		onVerify?.();
+		const digest = await sha256File(part, signal);
+		if (digest !== entry.sha256) {
+			rmSync(part, { force: true });
+			throw new Error("download corrupted: sha256 mismatch");
+		}
+		renameSync(part, blob);
+		linkSnapshot(entry);
+		return snapshotPath(entry);
+	} finally {
+		release();
+	}
 }
 
 /**
- * Deletes this model revision from the cache (and any legacy copy or partial download).
+ * Deletes this model revision from the cache (and its partial download, if any).
  * The blob goes only when no other snapshot in the repository still points to it.
  */
-export function deleteModel(agentDir: string, entry: ModelEntry): void {
+export function deleteModel(entry: ModelEntry): void {
 	const repo = repoDir(entry);
 	const blob = blobPath(entry);
 	rmSync(snapshotPath(entry), { force: true });
 	rmSync(partialPath(entry), { force: true });
-	for (const legacy of legacyPaths(agentDir, entry)) rmSync(legacy, { force: true });
 	if (!snapshotsReferencing(repo, blob)) rmSync(blob, { force: true });
 	removeIfEmpty(join(repo, "snapshots", entry.revision));
 	removeIfEmpty(join(repo, "snapshots"));
@@ -266,9 +271,9 @@ const run = promisify(execFile);
  * Names of other processes that have the model file open right now (any program, found
  * through the OS, not a list of known apps). Empty when none, or where `lsof` is missing.
  */
-export async function processesUsing(agentDir: string, entry: ModelEntry): Promise<string[]> {
+export async function processesUsing(entry: ModelEntry): Promise<string[]> {
 	if (process.platform === "win32") return [];
-	const files = [blobPath(entry), ...legacyPaths(agentDir, entry)].filter((p) => existsSync(p));
+	const files = [blobPath(entry)].filter((p) => existsSync(p));
 	if (!files.length) return [];
 	try {
 		// lsof exits 1 when nothing has the files open.

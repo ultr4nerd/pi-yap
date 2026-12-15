@@ -126,7 +126,7 @@ const setupViews: Record<string, View> = {
 test("setup states: exact composition (addendum §2)", () => {
 	const r = (v: View) => renderRail(v, plain, 100)!.text;
 	assert.equal(r(setupViews.setup!), "○ setup");
-	assert.equal(r(setupViews.downloading!), "↓ ▮▮▮▯▯  76% │ ✖");
+	assert.equal(r(setupViews.downloading!), "↓ ▮▮▮▯▯ 76% │ ✖");
 	assert.equal(r(setupViews.unsized!), "↓ ▯▮▮▯▯ │ ✖");
 	assert.equal(r(setupViews.preparing!), "↓ ▯▮▮▯▯ │ ✖");
 	assert.equal(r(setupViews.done!), "✓ ▮▮▮▮▮ 100% │ ○");
@@ -137,7 +137,7 @@ test("setup states: exact composition (addendum §2)", () => {
 test("setup colors: amber for preparation, mint for done, rose ○ to dictate", () => {
 	const r = (v: View) => renderRail(v, tagged, 1000)!.text;
 	assert.equal(r(setupViews.setup!), "<amber>○</amber> <fg>setup</fg>");
-	assert.equal(r(setupViews.downloading!), "<amber>↓</amber> <amber>▮▮▮</amber><dim>▯▯</dim> <fg> 76%</fg> <dim>│</dim> <fg>✖</fg>");
+	assert.equal(r(setupViews.downloading!), "<amber>↓</amber> <amber>▮▮▮</amber><dim>▯▯</dim> <fg>76%</fg> <dim>│</dim> <fg>✖</fg>");
 	assert.equal(r(setupViews.preparing!), "<amber>↓</amber> <dim>▯</dim><trail>▮</trail><amber>▮</amber><dim>▯</dim><dim>▯</dim> <dim>│</dim> <fg>✖</fg>");
 	assert.equal(r(setupViews.done!), "<mint>✓</mint> <mint>▮▮▮▮▮</mint><dim></dim> <mint>100%</mint> <dim>│</dim> <rose>○</rose>");
 	assert.equal(r(setupViews.setupError!), "<dim>▯</dim><dim>▯</dim><amber>▮</amber><dim>▯</dim><dim>▯</dim> <amber>!</amber> <dim>│</dim> <fg>retry</fg> <fg>setup</fg>");
@@ -146,8 +146,8 @@ test("setup colors: amber for preparation, mint for done, rose ○ to dictate", 
 
 test("progress is real: never 100% before completion, stable slot", () => {
 	const pct = (p: number) => renderRail({ kind: "downloading", progress: p, frame: 0 }, plain, 100)!.text;
-	assert.equal(pct(0), "↓ ▯▯▯▯▯   0% │ ✖");
-	assert.equal(pct(0.999), "↓ ▮▮▮▮▯  99% │ ✖");
+	assert.equal(pct(0), "↓ ▯▯▯▯▯  0% │ ✖");
+	assert.equal(pct(0.999), "↓ ▮▮▮▮▯ 99% │ ✖");
 	const at = (p: number) => renderRail({ kind: "downloading", progress: p, frame: 0 }, plain, 100)!.hits[0]!.from;
 	assert.equal(at(0.05), at(0.95));
 });

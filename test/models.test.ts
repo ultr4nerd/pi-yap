@@ -5,10 +5,9 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { blobPath, deleteModel, downloadModel, hubCacheDir, isInstalled, migrateModels, type ModelEntry, modelPath, partialBytes, repoDir, snapshotPath } from "../src/models.ts";
+import { blobPath, deleteModel, downloadModel, hubCacheDir, isInstalled, type ModelEntry, modelPath, partialBytes, repoDir, snapshotPath } from "../src/models.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pi-yap-models-"));
-const agentDir = join(root, "agent");
 const body = Buffer.from(Array.from({ length: 200_000 }, (_, i) => i % 251));
 const sha = createHash("sha256").update(body).digest("hex");
 let server: Server;
@@ -41,6 +40,7 @@ const entry = (rev = "abc123", file = "model-Q8_0.gguf"): ModelEntry => ({
 	languages: ["es"],
 	size: body.length,
 	streaming: false,
+	family: "test",
 	repository: "handy-computer/model-gguf",
 	revision: rev,
 	url,
@@ -60,14 +60,14 @@ test("download lands in the HF layout: blob by sha256, snapshot symlinked", asyn
 	requests = [];
 	const e = entry();
 	const progress: number[] = [];
-	await downloadModel(agentDir, e, (r) => progress.push(r));
+	await downloadModel(e, (r) => progress.push(r));
 	assert.equal(statSync(blobPath(e)).size, body.length);
 	assert.ok(lstatSync(snapshotPath(e)).isSymbolicLink());
 	assert.equal(readlinkSync(snapshotPath(e)), join("..", "..", "blobs", sha));
-	assert.equal(modelPath(agentDir, e), snapshotPath(e));
-	assert.ok(isInstalled(agentDir, e));
+	assert.equal(modelPath(e), snapshotPath(e));
+	assert.ok(isInstalled(e));
 	assert.equal(progress.at(-1), body.length);
-	deleteModel(agentDir, e);
+	deleteModel(e);
 });
 
 test("a model another app already cached is not downloaded again", async () => {
@@ -75,30 +75,30 @@ test("a model another app already cached is not downloaded again", async () => {
 	mkdirSync(join(repoDir(e), "blobs"), { recursive: true });
 	writeFileSync(blobPath(e), body); // e.g. Pi Voice fetched it
 	requests = [];
-	await downloadModel(agentDir, e, () => {});
+	await downloadModel(e, () => {});
 	assert.deepEqual(requests, []);
-	assert.ok(isInstalled(agentDir, e));
-	deleteModel(agentDir, e);
+	assert.ok(isInstalled(e));
+	deleteModel(e);
 });
 
 test("a cancelled download resumes where it stopped", async () => {
 	const e = entry();
 	cutAfter = 80_000;
-	await assert.rejects(downloadModel(agentDir, e, () => {}));
+	await assert.rejects(downloadModel(e, () => {}));
 	assert.equal(partialBytes(e), 80_000);
-	assert.ok(!isInstalled(agentDir, e));
+	assert.ok(!isInstalled(e));
 	cutAfter = undefined;
 	requests = [];
-	await downloadModel(agentDir, e, () => {});
+	await downloadModel(e, () => {});
 	assert.deepEqual(requests, ["bytes=80000-"]);
-	assert.ok(isInstalled(agentDir, e));
+	assert.ok(isInstalled(e));
 	assert.equal(partialBytes(e), 0);
-	deleteModel(agentDir, e);
+	deleteModel(e);
 });
 
 test("a corrupt download is rejected and not left behind", async () => {
 	const e = { ...entry(), sha256: "0".repeat(64) };
-	await assert.rejects(downloadModel(agentDir, e, () => {}), /sha256/);
+	await assert.rejects(downloadModel(e, () => {}), /sha256/);
 	assert.ok(!existsSync(blobPath(e)));
 	assert.equal(partialBytes(e), 0);
 });
@@ -106,48 +106,53 @@ test("a corrupt download is rejected and not left behind", async () => {
 test("delete removes only this revision; a blob still used by another snapshot stays", async () => {
 	const a = entry("rev-a");
 	const b = entry("rev-b"); // same content, two revisions
-	await downloadModel(agentDir, a, () => {});
-	await downloadModel(agentDir, b, () => {});
-	deleteModel(agentDir, a);
+	await downloadModel(a, () => {});
+	await downloadModel(b, () => {});
+	deleteModel(a);
 	assert.ok(!existsSync(snapshotPath(a)));
 	assert.ok(existsSync(blobPath(b)), "still referenced by rev-b");
-	assert.ok(isInstalled(agentDir, b));
-	deleteModel(agentDir, b);
+	assert.ok(isInstalled(b));
+	deleteModel(b);
 	assert.ok(!existsSync(blobPath(b)));
 	assert.ok(!existsSync(repoDir(b)), "empty folders cleaned up");
-});
-
-test("models from earlier versions move into the cache after a sha256 check", async () => {
-	const e = entry();
-	const legacy = join(agentDir, "pi-yap", "models", e.filename);
-	mkdirSync(join(agentDir, "pi-yap", "models"), { recursive: true });
-	writeFileSync(legacy, body);
-	assert.equal(modelPath(agentDir, e), legacy, "usable before migrating");
-	assert.deepEqual(await migrateModels(agentDir, [e]), ["m"]);
-	assert.ok(!existsSync(legacy));
-	assert.ok(!existsSync(join(agentDir, "pi-yap", "models")), "old folder removed when empty");
-	assert.equal(modelPath(agentDir, e), snapshotPath(e));
-	deleteModel(agentDir, e);
-	const bad = join(agentDir, "pi-dictation", "models", "other.gguf");
-	mkdirSync(join(agentDir, "pi-dictation", "models"), { recursive: true });
-	writeFileSync(bad, Buffer.alloc(body.length));
-	assert.deepEqual(await migrateModels(agentDir, [{ ...e, filename: "other.gguf", revision: "x" }]), [], "wrong content stays put");
-	assert.ok(existsSync(bad));
-	assert.ok(!existsSync(blobPath(e)), "and never enters the shared cache");
 });
 
 test("whoever has the model open is found through the OS, whatever program it is", { skip: process.platform === "win32" }, async () => {
 	const { spawn } = await import("node:child_process");
 	const { processesUsing } = await import("../src/models.ts");
 	const e = entry("rev-open");
-	await downloadModel(agentDir, e, () => {});
-	assert.deepEqual(await processesUsing(agentDir, e), [], "nobody, and never ourselves");
+	await downloadModel(e, () => {});
+	assert.deepEqual(await processesUsing(e), [], "nobody, and never ourselves");
 	const reader = spawn("tail", ["-f", blobPath(e)], { stdio: "ignore" });
 	await new Promise((r) => setTimeout(r, 300));
 	try {
-		assert.deepEqual(await processesUsing(agentDir, e), ["tail"]);
+		assert.deepEqual(await processesUsing(e), ["tail"]);
 	} finally {
 		reader.kill();
-		deleteModel(agentDir, e);
+		deleteModel(e);
 	}
+});
+
+test("a disk error rejects instead of crashing pi", { skip: process.getuid?.() === 0 }, async () => {
+	const { chmodSync } = await import("node:fs");
+	const e = entry("rev-ro");
+	mkdirSync(join(repoDir(e), "blobs"), { recursive: true });
+	chmodSync(join(repoDir(e), "blobs"), 0o500); // read-only: the .incomplete cannot be written
+	try {
+		await assert.rejects(downloadModel(e, () => {}), /EACCES|permission/i);
+	} finally {
+		chmodSync(join(repoDir(e), "blobs"), 0o755);
+		deleteModel(e);
+	}
+});
+
+test("two downloads of the same model never write the same file", async () => {
+	const e = entry("rev-lock");
+	cutAfter = undefined;
+	const [a, b] = await Promise.allSettled([downloadModel(e, () => {}), downloadModel(e, () => {})]);
+	const ok = [a, b].filter((r) => r.status === "fulfilled").length;
+	assert.ok(ok >= 1, "at least one completes");
+	for (const r of [a, b]) if (r.status === "rejected") assert.match(String(r.reason), /already downloading/);
+	assert.ok(isInstalled(e));
+	deleteModel(e);
 });

@@ -1,6 +1,6 @@
 {
   "name": "pi-yap",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Less typing. More yapping. Minimalist, provider-agnostic voice input for Pi.",
   "keywords": [
     "pi-package",
@@ -9,13 +9,24 @@
     "voice-input",
     "dictation",
     "speech-to-text",
-    "transcription"
+    "transcription",
+    "whisper",
+    "tui"
   ],
   "author": "ultr4nerd",
   "license": "MIT",
+  "homepage": "https://github.com/ultr4nerd/pi-yap#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ultr4nerd/pi-yap.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ultr4nerd/pi-yap/issues"
+  },
   "type": "module",
   "files": [
     "src",
+    "models",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -23,12 +34,19 @@
   "pi": {
     "extensions": [
       "./src/index.ts"
-    ]
+    ],
+    "image": "https://raw.githubusercontent.com/ultr4nerd/pi-yap/main/docs/screenshot.png"
   },
   "scripts": {
     "test": "node --test --test-reporter=tap test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "screenshot": "node scripts/screenshot.ts > docs/screenshot.svg && rsvg-convert -z 2 docs/screenshot.svg -o docs/screenshot.png"
+  },
+  "dependencies": {
+    "@handy-computer/models": "^0.5.0",
+    "@handy-computer/recorder": "^0.2.2",
+    "transcribe-cpp": "^0.6.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
@@ -42,10 +60,5 @@
   },
   "engines": {
     "node": ">=22.19.0"
-  },
-  "dependencies": {
-    "@handy-computer/models": "^0.5.0",
-    "@handy-computer/recorder": "^0.2.2",
-    "transcribe-cpp": "^0.6.0"
   }
 }

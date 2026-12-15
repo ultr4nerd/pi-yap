@@ -31,8 +31,16 @@ export class CaptureError extends Error {
 	}
 }
 
+/** Where people grant microphone access, per platform. */
+export const PERMISSION_HINT =
+	process.platform === "darwin"
+		? "allow it for this terminal in System Settings › Privacy & Security › Microphone"
+		: process.platform === "win32"
+			? "allow it in Settings › Privacy & security › Microphone"
+			: "check that the input device is available and not muted (PulseAudio/PipeWire)";
+
 const HINTS: Record<string, string> = {
-	PermissionDenied: "microphone access denied: allow it for this terminal in System Settings › Privacy & Security › Microphone",
+	PermissionDenied: `microphone access denied: ${PERMISSION_HINT}`,
 	DeviceUnavailable: "no microphone available",
 	DeviceBusy: "the microphone is busy in another app",
 	OpenTimedOut: "the microphone did not open in time",
@@ -50,7 +58,7 @@ type RecorderLib = typeof import("@handy-computer/recorder");
 let recorderLib: Promise<RecorderLib> | undefined;
 const loadRecorder = () => (recorderLib ??= import("@handy-computer/recorder"));
 
-const audioFile = () => process.env.PI_YAP_AUDIO_FILE || process.env.PI_DICTATION_AUDIO_FILE;
+const audioFile = () => process.env.PI_YAP_AUDIO_FILE;
 
 export async function microphonePermission(): Promise<string> {
 	if (audioFile()) return "granted";

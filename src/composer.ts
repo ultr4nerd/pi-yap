@@ -21,12 +21,14 @@ export interface ComposerHost {
 	provisional(): string | undefined;
 	painter(): Painter;
 	act(action: Action): void;
-	/** A take is open (recording / processing): Esc cancels it. */
-	active(): boolean;
-	/** Provisional text is visible but not in the buffer: hold Enter. */
+	/** Provisional text is visible but not in the buffer: hold Enter (and Alt+Enter). */
 	holdsSubmit(): boolean;
-	/** Esc cancels only while the agent is idle; otherwise it keeps interrupting the agent. */
-	agentIdle(): boolean;
+	/**
+	 * Esc, offered to dictation first. Returns true when it was used (cancel a take, discard
+	 * an error). The host only takes it while the agent is idle: otherwise Esc keeps
+	 * interrupting the agent.
+	 */
+	escape(): boolean;
 	edited(): void;
 }
 
@@ -61,6 +63,19 @@ interface MouseLike {
 /** Minimum left border kept before the rail; below this the plain border is drawn. */
 const MIN_LEFT = 1;
 
+/**
+ * pi-yap draws on pi-tui's Editor through a few internals (private in its typings). An
+ * editor without them (another implementation, or a future pi-tui) is left untouched:
+ * no rail, no provisional text, rather than an exception inside pi's editor factory.
+ */
+export function canAttach(editor: unknown): boolean {
+	const ed = editor as Partial<Record<keyof EditorLike, unknown>> | undefined;
+	if (!ed) return false;
+	const fns: (keyof EditorLike)[] = ["render", "handleInput", "getText", "getLines", "getCursor", "insertTextAtCursor", "undo", "renderTopBorder", "buildVisualLineMap"];
+	const st = ed.state as { lines?: unknown } | undefined;
+	return fns.every((f) => typeof ed[f] === "function") && typeof ed.borderColor === "function" && Array.isArray(st?.lines);
+}
+
 export class Composer {
 	private editor: EditorLike | undefined;
 	private requestRender: (() => void) | undefined;
@@ -68,7 +83,8 @@ export class Composer {
 	host: ComposerHost | undefined;
 
 	/** Wraps one editor instance (called from the editor factory). */
-	attach(editor: unknown, tui: { requestRender(): void }, kb: KeybindingsManager): void {
+	attach(editor: unknown, tui: { requestRender(): void }, kb: KeybindingsManager): boolean {
+		if (!canAttach(editor)) return false;
 		const ed = editor as EditorLike;
 		this.editor = ed;
 		this.requestRender = () => tui.requestRender();
@@ -113,18 +129,17 @@ export class Composer {
 		ed.handleInput = (data: string) => {
 			const host = self.host;
 			if (host && self.editor === ed && !ed.isShowingAutocomplete?.()) {
-				// Hold Enter while provisional text is showing: it is not in the buffer, so
-				// sending now would send a prompt without the words being dictated.
-				if (host.holdsSubmit() && kb.matches(data, "tui.input.submit") && !kb.matches(data, "tui.input.newLine")) return;
-				if (host.active() && kb.matches(data, "app.interrupt") && host.agentIdle()) {
-					host.act("cancel");
-					return;
-				}
+				// Hold Enter (and the follow-up key) while provisional text is showing: it is not
+				// in the buffer, so sending now would send a prompt without the dictated words.
+				const sends = (kb.matches(data, "tui.input.submit") || kb.matches(data, "app.message.followUp")) && !kb.matches(data, "tui.input.newLine");
+				if (sends && host.holdsSubmit()) return;
+				if (kb.matches(data, "app.interrupt") && host.escape()) return;
 			}
 			const before = ed.getText();
 			handleInput(data);
 			if (host && ed.getText() !== before) host.edited();
 		};
+		return true;
 	}
 
 	/** Inserts at the cursor as one undo step; returns the composer text after it. */

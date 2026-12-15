@@ -55,9 +55,8 @@ function render(theme: any, scene: Scene, width: number): string[] {
 		provisional: () => scene.ghost,
 		painter: () => painter,
 		act() {},
-		active: () => false,
 		holdsSubmit: () => false,
-		agentIdle: () => true,
+		escape: () => false,
 		edited() {},
 	};
 	composer.attach(ed, tui, { matches: () => false } as never);
@@ -146,7 +145,7 @@ pre{margin:0;background:var(--bg);color:var(--fg);font:13px/1.45 ui-monospace,SF
 </style></head><body><main><h1>pi-yap · composer at 32 / 40 / 64 / 80 / 100 columns</h1>
 <p>Rendered by the real pi-tui Editor with the pi-yap composer integration and pi's built-in themes (truecolor). Provisional text is muted and not in the buffer. Generated ${new Date().toISOString().slice(0, 16).replace("T", " ")}.</p>
 ${sections.join("\n")}</main></body></html>`;
-const out = join(dirname(new URL(import.meta.url).pathname), "..", "preview", "widths.html");
+const out = join(dirname(new URL(import.meta.url).pathname), "..", "docs", "widths.html");
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, page);
 console.log(out);
