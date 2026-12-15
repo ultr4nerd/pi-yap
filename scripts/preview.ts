@@ -13,9 +13,9 @@ import type { View } from "../src/rail.ts";
 const themeDir = join(dirname(new URL(import.meta.resolve("@earendil-works/pi-coding-agent")).pathname), "modes/interactive/theme");
 const { loadThemeFromPath } = await import(join(themeDir, "theme.js"));
 
-const BASE = "Quiero que revises el package.json.";
-const GHOST = "Y que corras solo el typecheck...";
-const DONE = " Y que corras solo el typecheck.";
+const BASE = "Review the package.json first.";
+const GHOST = "Then run only the typecheck...";
+const DONE = " Then run only the typecheck.";
 
 interface Scene {
 	name: string;

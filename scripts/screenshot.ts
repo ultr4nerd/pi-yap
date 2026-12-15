@@ -31,14 +31,14 @@ function composer(view: View, text: string, ghost?: string): string[] {
 	return ed.render(COLS).map((l) => l.replace(/\x1b_[^\x07]*\x07/g, ""));
 }
 
-const BASE = "Quiero que revises el package.json.";
+const BASE = "Review the package.json first.";
 const states: [string, View, string, string?][] = [
 	["idle", { kind: "idle" }, BASE],
 	["listening", { kind: "recording", levels: [0, 0, 0, 0, 0], elapsedMs: 2_000 }, BASE],
-	["recording · live text", { kind: "recording", levels: [2, 4, 3, 0, 1], elapsedMs: 12_000 }, BASE, "Y que corras solo el typecheck"],
-	["processing", { kind: "processing", frame: 2, elapsedMs: 1_200 }, BASE, "Y que corras solo el typecheck"],
-	["completed", { kind: "completed", audioMs: 12_000, processMs: 800, canUndo: true }, `${BASE} Y que corras solo el typecheck.`],
-	["error", { kind: "error", canRetry: true }, BASE, "Y que corras solo el typecheck"],
+	["recording · live text", { kind: "recording", levels: [2, 4, 3, 0, 1], elapsedMs: 12_000 }, BASE, "Then run only the typecheck"],
+	["processing", { kind: "processing", frame: 2, elapsedMs: 1_200 }, BASE, "Then run only the typecheck"],
+	["completed", { kind: "completed", audioMs: 12_000, processMs: 800, canUndo: true }, `${BASE} Then run only the typecheck.`],
+	["error", { kind: "error", canRetry: true }, BASE, "Then run only the typecheck"],
 	["setup", { kind: "setup" }, ""],
 	["downloading", { kind: "downloading", progress: 0.76, frame: 0 }, ""],
 	["preparing", { kind: "preparing", frame: 2, cancellable: true }, ""],
