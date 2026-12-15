@@ -26,7 +26,7 @@ Tested with pi 1.10. Interactive terminal (TUI) only; works at 32 columns and up
 ## Install
 
 ```bash
-pi install npm:pi-yap
+pi install npm:@ultr4nerd/pi-yap
 # or from GitHub
 pi install git:github.com/ultr4nerd/pi-yap
 ```
